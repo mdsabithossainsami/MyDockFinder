@@ -110,18 +110,40 @@ namespace DockFinder
     public class IconLook
     {
         public double Scale = 100, X, Y, Angle = 90, Round = 23; public string Bg = "", Bg2 = ""; public bool Shadow;
-        public static IconLook Parse(string s) { var k = new IconLook(); if (string.IsNullOrEmpty(s)) return k; var p = s.Split(';'); Func<int, double, double> d = (i, v) => { double r; return i < p.Length && double.TryParse(p[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out r) ? r : v; }; k.Scale = d(0, 100); k.X = d(1, 0); k.Y = d(2, 0); k.Angle = d(3, 90); k.Round = d(4, 23); k.Shadow = d(5, 0) != 0; k.Bg = p.Length > 6 ? p[6] : ""; k.Bg2 = p.Length > 7 ? p[7] : ""; return k; }
-        public override string ToString() { var s = string.Join(";", new object[] { Scale, X, Y, Angle, Round, Shadow ? 1 : 0, Bg, Bg2 }.Select(o => Convert.ToString(o, System.Globalization.CultureInfo.InvariantCulture))); return s == "100;0;0;90;23;0;;" ? "" : s; }
+        /// Colours: a tint with its strength, how colourful, how bright (100 = as it is).
+        public string Tone = ""; public double Much = 60, Sat = 100, Lum = 100;
+        public bool Coloured { get { return Tone != "" && Much > 0 || Sat != 100 || Lum != 100; } }
+        /// The colours chosen for all icons together.
+        public static IconLook All { get { return new IconLook { Tone = Cfg.S("themes.icontone"), Much = Cfg.D("themes.icontonemuch", 60), Sat = Cfg.D("themes.iconsat", 100), Lum = Cfg.D("themes.iconlum", 100) }; } }
+        public ImageSource Paint(ImageSource s) { return s == null || !Coloured ? s : Shade(s, Tone == "" ? (Color?)null : C(Tone, Colors.Gray), Much / 100, Sat / 100, Lum / 100); }
+        /// The part of the look that a second layer on top needs: place and size, but no background of its own.
+        public IconLook Front() { var k = (IconLook)MemberwiseClone(); k.Bg = k.Bg2 = ""; k.Shadow = false; k.Round = 23; return k; }
+        /// Where a point of the picture ends up.
+        public Point Map(Point p) { return new Point(128 + (p.X - 128) * Scale / 100 + X * 1.28, 128 + (p.Y - 128) * Scale / 100 + Y * 1.28); }
+        public static ImageSource Shade(ImageSource src, Color? tone, double much, double sat, double lum)
+        {
+            var b = src as BitmapSource ?? (BitmapSource)Icons.Render(dc => dc.DrawImage(src, new Rect(0, 0, 256, 256))); if (b.Format != PixelFormats.Pbgra32) b = new FormatConvertedBitmap(b, PixelFormats.Pbgra32, null, 0); int w = b.PixelWidth, h = b.PixelHeight; var p = new byte[w * h * 4]; b.CopyPixels(p, w * 4, 0); double tr = tone.HasValue ? tone.Value.R / 255.0 : 0, tg = tone.HasValue ? tone.Value.G / 255.0 : 0, tb = tone.HasValue ? tone.Value.B / 255.0 : 0; if (!tone.HasValue) much = 0;
+            for (int i = 0; i < p.Length; i += 4)
+            {
+                double a = p[i + 3] / 255.0; if (a <= 0) continue; double B = p[i] / 255.0 / a, G = p[i + 1] / 255.0 / a, R = p[i + 2] / 255.0 / a, l = 0.3 * R + 0.59 * G + 0.11 * B; R = l + (R - l) * sat; G = l + (G - l) * sat; B = l + (B - l) * sat;
+                if (much > 0) { double k = l < 0.5 ? l * 2 : (l - 0.5) * 2; R += ((l < 0.5 ? tr * k : tr + (1 - tr) * k) - R) * much; G += ((l < 0.5 ? tg * k : tg + (1 - tg) * k) - G) * much; B += ((l < 0.5 ? tb * k : tb + (1 - tb) * k) - B) * much; }
+                p[i] = Px(B * lum, a); p[i + 1] = Px(G * lum, a); p[i + 2] = Px(R * lum, a);
+            }
+            var o = BitmapSource.Create(w, h, 96, 96, PixelFormats.Pbgra32, null, p, w * 4); o.Freeze(); return o;
+        }
+        static byte Px(double v, double a) { return (byte)(Math.Max(0, Math.Min(1, v)) * a * 255 + 0.5); }
+        public static IconLook Parse(string s) { var k = new IconLook(); if (string.IsNullOrEmpty(s)) return k; var p = s.Split(';'); Func<int, double, double> d = (i, v) => { double r; return i < p.Length && double.TryParse(p[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out r) ? r : v; }; k.Scale = d(0, 100); k.X = d(1, 0); k.Y = d(2, 0); k.Angle = d(3, 90); k.Round = d(4, 23); k.Shadow = d(5, 0) != 0; k.Bg = p.Length > 6 ? p[6] : ""; k.Bg2 = p.Length > 7 ? p[7] : ""; k.Tone = p.Length > 8 ? p[8] : ""; k.Much = d(9, 60); k.Sat = d(10, 100); k.Lum = d(11, 100); return k; }
+        public override string ToString() { var s = string.Join(";", new object[] { Scale, X, Y, Angle, Round, Shadow ? 1 : 0, Bg, Bg2 }.Select(o => Convert.ToString(o, System.Globalization.CultureInfo.InvariantCulture))); if (Coloured) s += ";" + string.Join(";", new object[] { Tone, Much, Sat, Lum }.Select(o => Convert.ToString(o, System.Globalization.CultureInfo.InvariantCulture))); return s == "100;0;0;90;23;0;;" ? "" : s; }
         static Color C(string s, Color d) { try { return s == "" ? d : (Color)ColorConverter.ConvertFromString(s); } catch { return d; } }
         public ImageSource Apply(ImageSource src)
         {
-            if (src == null || ToString() == "") return src; return Icons.Render(dc =>
+            if (src == null || ToString() == "") return src; return Paint(ToString().StartsWith("100;0;0;90;23;0;;") ? src : Icons.Render(dc =>
             {
                 var r = new Rect(20, 18, 216, 216); double rad = 216 * Round / 100; var box = new RectangleGeometry(r, rad, rad); var img = new Rect(128 - 128 * Scale / 100 + X * 1.28, 128 - 128 * Scale / 100 + Y * 1.28, 256 * Scale / 100, 256 * Scale / 100); bool own = Bg != "";
                 if (Shadow) { if (own) for (int i = 6; i > 0; i--) { var q = r; q.Inflate(i, i); q.Offset(0, 5); dc.DrawRoundedRectangle(Look.Br(Color.FromArgb(14, 0, 0, 0)), null, q, rad + i, rad + i); } else for (int i = 1; i <= 5; i++) { var q = img; q.Offset(0, i * 1.6); dc.PushOpacityMask(new ImageBrush(src) { ViewportUnits = BrushMappingMode.Absolute, Viewport = q }); dc.DrawRectangle(Look.Br(Color.FromArgb(26, 0, 0, 0)), null, q); dc.Pop(); } }
                 if (own) { var a = C(Bg, Colors.White); dc.DrawGeometry(Bg2 == "" ? (Brush)Look.Br(a) : new LinearGradientBrush(a, C(Bg2, a), Angle), null, box); }
                 if (own || Round != 23) { dc.PushClip(box); dc.DrawImage(src, img); dc.Pop(); } else dc.DrawImage(src, img);
-            });
+            }));
         }
     }
 }

@@ -39,12 +39,12 @@ namespace DockFinder
         public static void Focus(AppWin f)
         {
             if (f == null) { if (Tracker.DesktopFront && Cfg.B("stagemanager.desktophidewindows")) foreach (var w in Tracker.Wins.Where(w => !w.Min && !Skip(w))) { put.Add(w.H); N.ShowWindowAsync(w.H, 7); } sig = null; return; }
-            if (N.IsIconic(f.H)) return; recent.Remove(f.Key); recent.Insert(0, f.Key); put.Remove(f.H); if (Skip(f)) return; foreach (var w in Tracker.Wins.Where(w => w.Key != f.Key && !N.IsIconic(w.H) && !Skip(w))) { put.Add(w.H); N.ShowWindowAsync(w.H, 7); } sig = null;
+            if (N.IsIconic(f.H)) return; recent.Remove(f.Key); recent.Insert(0, f.Key); put.Remove(f.H); if (Skip(f)) return; var here = Mon.OfWindow(f.H).Handle; /* what is on another screen stays there */ foreach (var w in Tracker.Wins.Where(w => w.Key != f.Key && !N.IsIconic(w.H) && !Skip(w) && Mon.OfWindow(w.H).Handle == here)) { put.Add(w.H); N.ShowWindowAsync(w.H, 7); } sig = null;
         }
         static void Tick()
         {
             var m = Mon.At(Cfg.I("normal.multiscreen", 1)); var f = Tracker.Front; bool rightSide = Cfg.I("stagemanager.listpos") == 1; double s = m.Scale; int n = Cfg.I("stagemanager.count", 5), ts = (int)(Cfg.D("stagemanager.windowssize", 126) * s), gap = (int)(Cfg.D("stagemanager.space", 35) * s);
-            var groups = Tracker.Wins.Where(w => (f == null || w.Key != f.Key) && !Skip(w) && w.Last.W > 40).GroupBy(w => w.Key).OrderBy(q => { int i = recent.IndexOf(q.Key); return i < 0 ? 999 : i; }).Take(n).ToList(); int tw = (int)(ts * 1.45), wide = tw + (int)(28 * s), tall = groups.Count * (ts + gap); area = new RECT(rightSide ? m.Bounds.R - wide : m.Bounds.L, m.Bounds.T + (m.Bounds.H - tall) / 2, rightSide ? m.Bounds.R : m.Bounds.L + wide, m.Bounds.T + (m.Bounds.H + tall) / 2);
+            var groups = Tracker.Wins.Where(w => (f == null || w.Key != f.Key) && !Skip(w) && w.Last.W > 40 && (w.Min || w.Screen == null || w.Screen.Handle == m.Handle)).GroupBy(w => w.Key).OrderBy(q => { int i = recent.IndexOf(q.Key); return i < 0 ? 999 : i; }).Take(n).ToList(); int tw = (int)(ts * 1.45), wide = tw + (int)(28 * s), tall = groups.Count * (ts + gap); area = new RECT(rightSide ? m.Bounds.R - wide : m.Bounds.L, m.Bounds.T + (m.Bounds.H - tall) / 2, rightSide ? m.Bounds.R : m.Bounds.L + wide, m.Bounds.T + (m.Bounds.H + tall) / 2);
             int mode = Cfg.I("stagemanager.listshowmode"); var c = N.Cursor(); bool edge = m.Bounds.Contains(c) && (rightSide ? c.X >= m.Bounds.R - 2 : c.X <= m.Bounds.L + 1); bool cover = f != null && !N.IsIconic(f.H) && N.Frame(f.H).Intersects(area); if (f != null && f.H != lastFront && !N.IsIconic(f.H)) { lastFront = f.H; Front(); } bool vis = groups.Count > 0 && !Launchpad.IsOpen && !Tracker.FullScreen(m) && (mode == 1 || !(cover || mode == 2) || edge || shown && area.Contains(c));
             if (!vis) { if (shown) Clear(); return; } var k = string.Join(",", groups.SelectMany(q => q).Select(w => w.H.ToString())) + ts + gap + rightSide; if (shown && k == sig) return; Clear(); sig = k; shown = true; g = new Glass(area, false); var cv = new Canvas(); g.Src.RootVisual = cv; int y = 0;
             foreach (var q in groups)
@@ -68,7 +68,7 @@ namespace DockFinder
     public static class Hot
     {
         public class Def { public string Key, Name, Default; public Action Do; public Def(string k, string n, string d, Action a) { Key = k; Name = n; Default = d; Do = a; } }
-        static Action Vol(int d, int flow) { return () => { if (d == 0) Audio.Mute(!Audio.Muted(flow), flow); else Audio.Set(Audio.Get(flow) + d, flow); Osd.Volume(); }; }
+        static Action Vol(int d, int flow) { return () => { if (d == 0) Audio.Mute(!Audio.Muted(flow), flow); else { double v = Audio.Get(flow); if (v < 0) return; Audio.Set(v + d, flow); } if (flow == 1) { FinderBar.Signs(); Osd.Mic(); } else Osd.Volume(); }; }
         public static readonly List<Def> All = new List<Def> { new Def("pad", "Show Launchpad shortcut", "", Launchpad.Toggle), new Def("dock", "Show Dock shortcut", "", () => { if (DockWindow.Me != null) DockWindow.Me.ShowToggle(); }), new Def("search", "Search", "", Spotlight.Toggle), new Def("stage", "Stage Manager Hotkeys", "", () => Cfg.Set("stagemanager.enable", !Cfg.B("stagemanager.enable"))), new Def("taskbar", "Show or hide the taskbar hot keys", "", () => Cfg.Set("normal.hidealltaskbar", !Shell.TaskbarHidden)), new Def("border", "Reserve space on or off", "", () => Cfg.Set("normal.windowsborder", !Cfg.B("normal.windowsborder", true))), new Def("volup", "Volume up shortcut", "", Vol(4, 0)), new Def("voldown", "Volume down shortcut", "", Vol(-4, 0)), new Def("volmute", "Volume mute shortcut", "", Vol(0, 0)), new Def("micup", "Microphone volume up shortcut", "", Vol(4, 1)), new Def("micdown", "Microphone volume down shortcut", "", Vol(-4, 1)), new Def("micmute", "Microphone mute shortcut", "", Vol(0, 1)), new Def("briup", "Brightness up shortcut", "", () => Bri(5)), new Def("bridown", "Brightness down shortcut", "", () => Bri(-5)) };
         static void Bri(int d) { int b = Bright.Get(); if (b < 0) return; b = Math.Max(1, Math.Min(100, b + d)); Bright.Set(b); Osd.Brightness(b); } static IntPtr h; public static readonly HashSet<string> Failed = new HashSet<string>();
         public static void Register(IntPtr hwnd) { h = hwnd; Failed.Clear(); for (int i = 0; i < All.Count; i++) { N.UnregisterHotKey(h, 100 + i); uint m, v; if (Parse(Cfg.S("hotkey." + All[i].Key, All[i].Default), out m, out v) && !N.RegisterHotKey(h, 100 + i, m, v)) Failed.Add(All[i].Key); } }
@@ -130,6 +130,17 @@ namespace DockFinder
         const string K = @"Software\Microsoft\Windows\CurrentVersion\Run"; static string Exe { get { return System.Reflection.Assembly.GetExecutingAssembly().Location; } }
         /// 0 off, 1 registry value, 2 scheduled task
         public static int Mode { get { using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(K)) if (k != null && k.GetValue("DockFinder") != null) return 1; return Cfg.I("state.task") == 1 ? 2 : 0; } }
-        public static void Set(int m) { using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(K)) { if (m == 1) k.SetValue("DockFinder", "\"" + Exe + "\""); else k.DeleteValue("DockFinder", false); } if (m == 2) Sys.Run("schtasks.exe", "/create /f /tn DockFinder /sc onlogon /it /tr \"\\\"" + Exe + "\\\"\""); else if (Cfg.I("state.task") == 1) Sys.Run("schtasks.exe", "/delete /f /tn DockFinder"); Cfg.Set("state.task", m == 2 ? 1 : 0, false); }
+        const string Allowed = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; static string Value { get { return "\"" + Exe + "\""; } }
+        /// Switched off in the Task Manager: Windows then skips the entry although it is there.
+        public static bool Blocked { get { if (Mode != 1) return false; using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Allowed)) { var b = k == null ? null : k.GetValue("DockFinder") as byte[]; return b != null && b.Length > 0 && (b[0] & 1) == 1; } } }
+        static bool Task(string a) { try { using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("schtasks.exe", a) { CreateNoWindow = true, UseShellExecute = false })) return p.WaitForExit(8000) && p.ExitCode == 0; } catch { return false; } }
+        /// Returns the way that was really set: Windows does not let everybody make a task, and then the list is used.
+        public static int Set(int m)
+        {
+            if (m == 2 && !Task("/create /f /tn DockFinder /sc onlogon /it /tr \"\\\"" + Exe + "\\\"\"")) { m = 1; Osd.Note(0xE946, Lang.T("Windows did not allow a scheduled task, so the start-up list is used.")); } if (m != 2 && Cfg.I("state.task") == 1) Task("/delete /f /tn DockFinder"); Cfg.Set("state.task", m == 2 ? 1 : 0, false);
+            using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(K)) { if (m == 1) k.SetValue("DockFinder", Value); else k.DeleteValue("DockFinder", false); } if (m == 1) using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Allowed, true)) if (k != null) k.DeleteValue("DockFinder", false); return m;
+        }
+        /// The folder was moved: the entry follows.
+        public static void Follow() { using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(K, true)) { var v = k == null ? null : k.GetValue("DockFinder") as string; if (v != null && v != Value && !File.Exists(v.Trim('"'))) k.SetValue("DockFinder", Value); } }
     }
 }

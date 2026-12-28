@@ -23,10 +23,10 @@ namespace DockFinder
         /// True when the wallpaper changed since the last call.
         public static bool Check()
         {
-            if ((DateTime.Now - checkedAt).TotalSeconds < 4) return false; checkedAt = DateTime.Now; string k = "?";
+            if ((DateTime.Now - checkedAt).TotalSeconds < 4) return false; checkedAt = DateTime.Now; string k = "?"; style = Convert.ToString(Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Desktop", "WallpaperStyle", "10"));
             try
             {
-                var f = FileName(); var dc = System.Drawing.SystemColors.Desktop; k = f == "" ? "c" + dc.ToArgb() : f + File.GetLastWriteTime(f).Ticks; if (k == key) return false; key = k; blurs.Clear();
+                var f = FileName(); var dc = System.Drawing.SystemColors.Desktop; k = f == "" ? "c" + dc.ToArgb() : f + File.GetLastWriteTime(f).Ticks + "|" + style; if (k == key) return false; key = k; blurs.Clear();
                 if (f == "") small = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[] { dc.B, dc.G, dc.R, 255 }, 4);
                 else { var b = new BitmapImage(); b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.CreateOptions = BitmapCreateOptions.IgnoreImageCache; b.DecodePixelWidth = 480; b.UriSource = new Uri(f); b.EndInit(); small = b; }
                 small.Freeze(); Measure();
@@ -56,10 +56,7 @@ namespace DockFinder
             var b = Blurred(radius); var m = Mon.OfPoint(new POINT { X = (r.L + r.R) / 2, Y = (r.T + r.B) / 2 }).Bounds; double W = b.PixelWidth, H = b.PixelHeight, kx = m.W / W, ky = m.H / H; if (style != "2") kx = ky = Math.Max(kx, ky); double ox = (W * kx - m.W) / 2, oy = (H * ky - m.H) / 2;
             var q = new ImageBrush(b) { ViewboxUnits = BrushMappingMode.RelativeToBoundingBox, Viewbox = new Rect((r.L - m.L + ox) / kx / W, (r.T - m.T + oy) / ky / H, Math.Max(0.0001, r.W / kx / W), Math.Max(0.0001, r.H / ky / H)), Stretch = Stretch.Fill }; q.Freeze(); return q;
         }
-        static readonly string style = Convert.ToString(Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Desktop", "WallpaperStyle", "10"));
-        public static Brush Frost(RECT r, double radius, Color tint)
-        {
-            var d = new DrawingGroup(); var box = new RectangleGeometry(new Rect(0, 0, Math.Max(1, r.W), Math.Max(1, r.H))); d.Children.Add(new GeometryDrawing(Behind(r, radius), null, box)); d.Children.Add(new GeometryDrawing(Look.Br(tint), null, box)); var b = new DrawingBrush(d) { Stretch = Stretch.Fill }; b.Freeze(); return b;
-        }
+        static string style = "10";
+        public static Brush Frost(RECT r, double radius, Color tint) { return Lens.Pane(Behind(r, radius), r, tint, true); }
     }
 }

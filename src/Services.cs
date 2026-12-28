@@ -29,7 +29,7 @@ namespace DockFinder
         public static bool Plugged { get { return Power.ac == 1; } }
         /// "2:35" while on battery and Windows has an estimate.
         public static string BatteryLeft { get { var p = Power; return p.ac == 1 || p.life <= 0 ? null : p.life / 3600 + ":" + (p.life / 60 % 60).ToString("00"); } }
-        public static string BatteryTime() { var p = Power; if (p.ac == 1 || p.life <= 0) return null; var t = TimeSpan.FromSeconds(p.life); return (t.Hours > 0 ? (int)t.TotalHours + " " + Lang.T("hours") + " " : "") + t.Minutes + " " + Lang.T("minutes"); }
+        public static string BatteryTime() { var p = Power; if (p.ac == 1 || p.life <= 0) return null; var t = TimeSpan.FromSeconds(p.life); return (t.TotalHours >= 1 ? (int)t.TotalHours + " " + Lang.T("hours") + " " : "") + t.Minutes + " " + Lang.T("minutes"); }
         public static readonly KeyValuePair<string, Guid>[] Plans = { new KeyValuePair<string, Guid>("Power saver", new Guid("a1841308-3541-4fab-bc81-f71556f20b4a")), new KeyValuePair<string, Guid>("Balanced", new Guid("381b4222-f694-41f0-9685-ff5bb260df2e")), new KeyValuePair<string, Guid>("High performance", new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")) };
         public static Guid Plan { get { IntPtr p; if (N.PowerGetActiveScheme(IntPtr.Zero, out p) != 0) return Guid.Empty; var g = (Guid)Marshal.PtrToStructure(p, typeof(Guid)); N.LocalFree(p); return g; } set { N.PowerSetActiveScheme(IntPtr.Zero, ref value); } }
         static bool? wasAc; static int warned = 100;
@@ -40,15 +40,33 @@ namespace DockFinder
         }
         public static void Run(string f, string a) { Process.Start(new ProcessStartInfo(f, a) { CreateNoWindow = true, UseShellExecute = false }); }
 
+        // ---- network adapters: the list costs time, so it is made anew only when Windows says that something changed
+        static List<NetworkInterface> nets; static DateTime netsAt; static volatile bool netsNew = true; static bool netsTold; static readonly object netGate = new object(); static bool wifiUp, online;
+        static List<NetworkInterface> Nets()
+        {
+            lock (netGate)
+            {
+                if (!netsTold) { netsTold = true; Log.Try("network events", () => { NetworkChange.NetworkAddressChanged += (s, e) => netsNew = true; NetworkChange.NetworkAvailabilityChanged += (s, e) => netsNew = true; }); }
+                if (nets != null && !netsNew && (DateTime.Now - netsAt).TotalSeconds < 60) return nets; netsNew = false; netsAt = DateTime.Now; var l = new List<NetworkInterface>();
+                try { var all = NetworkInterface.GetAllNetworkInterfaces(); wifiUp = all.Any(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 && n.OperationalStatus == OperationalStatus.Up); online = NetworkInterface.GetIsNetworkAvailable(); foreach (var n in all) if (n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback && n.GetIPProperties().GatewayAddresses.Count > 0) l.Add(n); } catch { } return nets = l;
+            }
+        }
+        public static bool WifiUp { get { if (nets == null) Nets(); return wifiUp; } }
+        public static bool Online { get { if (nets == null) Nets(); return online; } }
+
         // ---- live statistics
-        static long li, lk, lu, lr, ls; static DateTime lt; public static double Cpu, Mem, MemUsed, MemTotal, Down, Up, DiskPct, Temp; static PerformanceCounter disk, temp; static bool tried;
+        static long li, lk, lu; static DateTime lt; static readonly Dictionary<string, long[]> cards = new Dictionary<string, long[]>(); public static double[] PastDown = new double[0], PastUp = new double[0]; static double[] Push(double[] a, double v) { return a.Skip(Math.Max(0, a.Length - 89)).Concat(new[] { v }).ToArray(); } public static double Cpu, Mem, MemUsed, MemTotal, Down, Up, DiskPct, Temp; static PerformanceCounter disk, temp; static bool tried;
+        static int round; /// set while a panel shows the disk
+        public static DateTime DiskSeen;
         public static void Sample(bool wantDisk, bool wantTemp)
         {
             long i, k, u; if (N.GetSystemTimes(out i, out k, out u)) { double t = (k - lk) + (u - lu); if (lk != 0 && t > 0) Cpu = Math.Max(0, 100 * (1 - (i - li) / t)); li = i; lk = k; lu = u; }
             var m = new N.MEM { cb = 64 }; if (N.GlobalMemoryStatusEx(ref m)) { Mem = m.load; MemTotal = m.total / 1073741824.0; MemUsed = (m.total - m.avail) / 1073741824.0; }
-            try { long r = 0, s = 0; foreach (var n in NetworkInterface.GetAllNetworkInterfaces()) if (n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback && n.GetIPProperties().GatewayAddresses.Count > 0) { var st = n.GetIPStatistics(); r += st.BytesReceived; s += st.BytesSent; } var now = DateTime.Now; double dt = (now - lt).TotalSeconds; if (lr != 0 && dt > 0) { Down = Math.Max(0, (r - lr) / dt); Up = Math.Max(0, (s - ls) / dt); } lr = r; ls = s; lt = now; } catch { }
-            if ((wantDisk || wantTemp) && !tried) { tried = true; try { disk = new PerformanceCounter("PhysicalDisk", "% Disk Time", "_Total"); } catch { } try { var c = new PerformanceCounterCategory("Thermal Zone Information"); var n = c.GetInstanceNames().FirstOrDefault(); if (n != null) temp = new PerformanceCounter("Thermal Zone Information", "Temperature", n); } catch { } }
-            try { if (disk != null) DiskPct = Math.Min(100, disk.NextValue()); } catch { } try { if (temp != null) Temp = temp.NextValue() - 273.15; } catch { }
+            // every adapter is compared with itself, so one that has just been connected does not look like a burst
+            var now = DateTime.Now; double dt = (now - lt).TotalSeconds; if (dt >= 0.5) { if (Cfg.B("debug.demo")) { double q = now.TimeOfDay.TotalSeconds; Down = 1048576 * Math.Max(0.1, 6 + 5 * Math.Sin(q / 3) + 2 * Math.Sin(q)); Up = 1048576 * Math.Max(0.05, 0.9 + 0.7 * Math.Sin(q / 4 + 1)); } else try { long r = 0, s = 0; foreach (var n in Nets()) { var st = n.GetIPStatistics(); long[] was; if (cards.TryGetValue(n.Id, out was) && dt < 10) { r += Math.Max(0, st.BytesReceived - was[0]); s += Math.Max(0, st.BytesSent - was[1]); } cards[n.Id] = new[] { st.BytesReceived, st.BytesSent }; } Down = r / dt; Up = s / dt; } catch { } lt = now; PastDown = Push(PastDown, Down); PastUp = Push(PastUp, Up); }
+            // the counters of Windows are slow to ask: the disk only while someone looks at it, the temperature every fourth second
+            if ((round++ & 3) != 0 && Temp > 0) wantTemp = false; if ((wantDisk || wantTemp) && !tried) { tried = true; try { disk = new PerformanceCounter("PhysicalDisk", "% Disk Time", "_Total"); } catch { } try { var c = new PerformanceCounterCategory("Thermal Zone Information"); var n = c.GetInstanceNames().FirstOrDefault(); if (n != null) temp = new PerformanceCounter("Thermal Zone Information", "Temperature", n); } catch { } }
+            try { if (disk != null && wantDisk) DiskPct = Math.Min(100, disk.NextValue()); } catch { } try { if (temp != null && wantTemp) Temp = temp.NextValue() - 273.15; } catch { }
         }
         public static string Rate(double b) { return b > 1048576 ? (b / 1048576).ToString("0.0") + " MB/s" : (b / 1024).ToString("0") + " KB/s"; }
     }
@@ -93,7 +111,7 @@ namespace DockFinder
         /// Built-in panel by WMI, external monitors by DDC/CI. -1 when unsupported.
         public static int Get() { try { using (var s = new ManagementObjectSearcher("root\\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE")) foreach (ManagementObject o in s.Get()) return Convert.ToInt32(o["CurrentBrightness"]); } catch { } return -1; }
         static DateTime lastSet; static int want = -1; static bool busy;
-        public static void Set(int v) { want = Math.Max(1, Math.Min(100, v)); if (busy) return; busy = true; Task.Run(() => { try { while (want >= 0) { int x = want; want = -1; using (var s = new ManagementObjectSearcher("root\\WMI", "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE")) foreach (ManagementObject o in s.Get()) o.InvokeMethod("WmiSetBrightness", new object[] { 1u, (byte)x }); } } catch (Exception e) { Log.Write("brightness", e); } finally { busy = false; } }); }
+        public static void Set(int v) { want = Math.Max(1, Math.Min(100, v)); if (busy) return; busy = true; Task.Run(() => { try { while (want >= 0) { int x = want; want = -1; using (var s = new ManagementObjectSearcher("root\\WMI", "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE")) foreach (ManagementObject o in s.Get()) o.InvokeMethod("WmiSetBrightness", new object[] { 1u, (byte)x }); } } catch (Exception e) { Log.Write("brightness", e); want = -1; } finally { busy = false; } int late = want; if (late >= 0) Set(late); /* moved again just while the last value was on its way */ }); }
         public class Ext { public Mon Mon; public string Name; public int Cur; }
         static T With<T>(Mon m, Func<IntPtr, T> f, T def) { uint n; if (!N.GetNumberOfPhysicalMonitorsFromHMONITOR(m.Handle, out n) || n == 0) return def; var a = new N.PHYSMON[n]; if (!N.GetPhysicalMonitorsFromHMONITOR(m.Handle, n, a)) return def; try { return f(a[0].h); } finally { N.DestroyPhysicalMonitors(n, a); } }
         public static List<Ext> External() { var l = new List<Ext>(); foreach (var m in Mon.All()) { int c = With(m, h => { uint a, b, x; return N.GetMonitorBrightness(h, out a, out b, out x) && x > 0 ? (int)(b * 100 / x) : -1; }, -1); if (c >= 0) l.Add(new Ext { Mon = m, Name = m.Name.TrimStart('\\', '.'), Cur = c }); } return l; }
@@ -138,8 +156,8 @@ namespace DockFinder
             var c = new CONN { mode = 0, profile = w.Profile, bss = 1 }; return WlanConnect(h, ref g, ref c, IntPtr.Zero) == 0;
         }
         public static void Disconnect() { var g = iface.Value; WlanDisconnect(h, ref g, IntPtr.Zero); }
-        public static bool Online { get { return NetworkInterface.GetIsNetworkAvailable(); } }
-        public static bool WifiUp { get { try { return NetworkInterface.GetAllNetworkInterfaces().Any(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 && n.OperationalStatus == OperationalStatus.Up); } catch { return false; } } }
+        public static bool Online { get { return Sys.Online; } }
+        public static bool WifiUp { get { return Sys.WifiUp; } }
     }
 
     // ------------------------------------------------------------------ radios and Bluetooth (Windows Runtime)

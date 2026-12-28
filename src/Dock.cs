@@ -13,15 +13,19 @@ using System.Windows.Threading;
 
 namespace DockFinder
 {
-    public enum Kind { App, Launchpad, Calendar, Clock, Control, Trash, Folder, File, Separator, StartMenu, VDesk, Weather, Battery, Network, Tray, MinWin }
+    public enum Kind { App, Launchpad, Calendar, Clock, Control, Trash, Folder, File, Separator, StartMenu, VDesk, Weather, Battery, Network, Tray, MinWin, Group }
 
     public class DockItem
     {
         public Kind Kind; public string Tag, Path, Args, Match, IconFile, IconFull, Fx; public bool Pinned, Admin, NoPreview;
         public List<AppWin> Wins = new List<AppWin>(); public ImageSource Icon; public GlassThumb Thumb;
         public double Grow = 1, GrowTo = 1, Pos, Size, BounceAt = -1, Press; public bool Ghost, Attention;
+        /// Where it is drawn, counted from its place: the pointer while it is dragged, and the glide of its neighbours. Held: 0..1, in the hand.
+        public double OffU, OffV, Held;
+        /// The turning part of the icon and the part that stays still (only the gear has both).
+        public ImageSource Wheel, Still; public Point Axis;
         public bool IsApp { get { return Kind == Kind.App; } }
-        static readonly Dictionary<Kind, string> codes = new Dictionary<Kind, string> { { Kind.Launchpad, "launchpad|" }, { Kind.Calendar, "systemtime" }, { Kind.Clock, "clock" }, { Kind.Control, "controlpanel" }, { Kind.Trash, "trash|" }, { Kind.Folder, "folder|" }, { Kind.File, "file|" }, { Kind.Separator, "delimiter|" }, { Kind.StartMenu, "startmenu" }, { Kind.VDesk, "virtualdesktop" }, { Kind.Weather, "weather" }, { Kind.Battery, "battery" }, { Kind.Network, "network" }, { Kind.Tray, "taskbar" } };
+        static readonly Dictionary<Kind, string> codes = new Dictionary<Kind, string> { { Kind.Launchpad, "launchpad|" }, { Kind.Calendar, "systemtime" }, { Kind.Clock, "clock" }, { Kind.Control, "controlpanel" }, { Kind.Trash, "trash|" }, { Kind.Folder, "folder|" }, { Kind.File, "file|" }, { Kind.Separator, "delimiter|" }, { Kind.StartMenu, "startmenu" }, { Kind.VDesk, "virtualdesktop" }, { Kind.Weather, "weather" }, { Kind.Battery, "battery" }, { Kind.Network, "network" }, { Kind.Tray, "taskbar" }, { Kind.Group, "group|" } };
 
         public static DockItem Of(Kind k, string tag = null, string path = null) { return new DockItem { Kind = k, Tag = tag, Path = path, Pinned = true }; }
         public static List<DockItem> Load(string file)
@@ -50,24 +54,34 @@ namespace DockFinder
         }
         public bool Owns(AppWin w)
         {
-            if (!IsApp) return false; var k = w.Key;
+            if (!IsApp) return false; var k = w.Key; if (Pins.Web(Match)) return string.Equals(Match, w.Aumid, StringComparison.OrdinalIgnoreCase); if (Pins.Web(w.Aumid) && WebApps.Contains(w.Aumid)) return false;
             if (Path != null && Path.Contains("!") && !Path.Contains("\\")) return string.Equals(Path, k, StringComparison.OrdinalIgnoreCase);
             var p = Match ?? Path; if (p == null) return false; if (string.Equals(p, w.Path, StringComparison.OrdinalIgnoreCase)) return w.Aumid == null || !w.Aumid.Contains("!") || true;
             return !p.Contains("\\") && string.Equals(p, w.Exe, StringComparison.OrdinalIgnoreCase);
         }
+        /// Websites that have an icon of their own in the Dock; their windows do not belong to the browser's icon.
+        public static readonly HashSet<string> WebApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public string Name
         {
             get
             {
-                if (Kind == Kind.Calendar) return DateTime.Now.ToString("yyyy/M/d dddd", Art.Culture); if (Kind == Kind.Clock) return DateTime.Now.ToString("h:mm tt", Art.Culture);
+                if (Kind == Kind.Calendar) return DateTime.Now.ToString("yyyy/M/d dddd", Art.Culture); if (Kind == Kind.Clock) return Clk.T(DateTime.Now, Cfg.B("clock.seconds", true));
                 if (Kind == Kind.Weather) return Weather.Text; if (Kind == Kind.Battery) return Lang.T("Battery") + " " + Sys.BatteryPct + "%"; if (Kind == Kind.MinWin) return Wins.Count > 0 ? Wins[0].Title : "";
                 if (!string.IsNullOrEmpty(Tag)) return Lang.T(Tag); return Wins.Count > 0 ? Wins[0].AppName : System.IO.Path.GetFileNameWithoutExtension(Path ?? "");
             }
         }
-        public void LoadIcon() { LoadIcon2(); if (!string.IsNullOrEmpty(Fx)) Log.Try("icon look", () => Icon = IconLook.Parse(Fx).Apply(Icon)); }
+        public void LoadIcon()
+        {
+            Wheel = Still = null; LoadIcon2(); var look = IconLook.Parse(Fx); Log.Try("icon look", () => Icon = Dress(look, Icon));
+            if (Kind == Kind.Control && IconFile == null && Motion.Gear && Themes.Icon("ControlPlanel") == null) Log.Try("gear", () => { Still = Dress(look, Art.Get("control", 1)); Wheel = Dress(look.Front(), Art.Get("control", 2)); Axis = look.Map(new Point(128, 126)); });
+        }
+        /// The look of this one icon first, then the colours chosen for all icons.
+        static ImageSource Dress(IconLook own, ImageSource s) { if (s == null) return null; s = own.Apply(s); return own.Coloured ? s : IconLook.All.Paint(s); }
+        /// The file manager's icon, which has several drawings to choose from.
+        public bool IsExplorer { get { return IsApp && Path != null && Path.EndsWith("\\explorer.exe", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Args); } }
         void LoadIcon2()
         {
-            var own = Kind == Kind.Trash && Sys.TrashFull ? IconFull : IconFile; if (own != null && File.Exists(own)) { var e = System.IO.Path.GetExtension(own).ToLower(); Icon = e == ".png" || e == ".jpg" ? Icons.File(own) : Icons.Raw(own); if (Icon != null) return; }
+            var own = Kind == Kind.Trash && Sys.TrashFull ? IconFull : IconFile; if (own != null && File.Exists(own)) { var e = System.IO.Path.GetExtension(own).ToLower(); Icon = Pins.Web(Match) && own.IndexOf("_crx_", StringComparison.OrdinalIgnoreCase) > 0 ? Icons.Tiled(own) : e == ".png" || e == ".jpg" ? Icons.File(own) : Icons.Raw(own); if (Icon != null) return; }
             switch (Kind)
             {
                 case Kind.Launchpad: Icon = Icons.Sys("pad", "launchpad"); break;
@@ -83,9 +97,10 @@ namespace DockFinder
                 case Kind.Folder: Icon = Icons.Sys("folder", "folder"); break;
                 case Kind.App:
                     if (Wins.Count > 0 && (Path == null || Path.Contains("\\") && !Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !Path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))) { Icon = Icons.OfWindow(Wins[0].H); if (Icon != null) break; }
-                    bool ex = Path != null && (Path.EndsWith("\\explorer.exe", StringComparison.OrdinalIgnoreCase)) && string.IsNullOrEmpty(Args);
-                    Icon = ex ? Icons.Sys("explorer", "explorer") : Icons.App(Path != null && (Path.Contains("!") || Path.Contains("\\")) ? Path : Wins.Count > 0 ? Wins[0].Path : Path ?? ""); break;
+                    var ex = Cfg.S("themes.explorericon"); if (IsExplorer && ex != "windows") { Icon = ex == "" ? Icons.Sys("explorer", "explorer") : Art.Get(ex); break; }
+                    Icon = Icons.App(Path != null && (Path.Contains("!") || Path.Contains("\\")) ? Path : Wins.Count > 0 ? Wins[0].Path : Path ?? ""); break;
                 case Kind.File: Icon = Icons.Raw(Path); break;
+                case Kind.Group: Icon = Together.Icon(this); break;
                 case Kind.MinWin: Icon = Wins.Count > 0 ? Icons.App(Wins[0].Aumid != null && Wins[0].Aumid.Contains("!") ? Wins[0].Aumid : Wins[0].Path) : null; break;
             }
         }
@@ -110,7 +125,7 @@ namespace DockFinder
             tick = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) }; tick.Tick += (s, a) => Log.Try("dock tick", Tick); tick.Start();
             Look.Changed += Restyle;
         }
-        void Restyle() { Icons.Clear(); View.ReloadIcons(); if (back.H != IntPtr.Zero) Look.Blur(back.H, "dock"); }
+        void Restyle() { Icons.Clear(); View.ReloadIcons(); View.NewGlass(); if (back.H != IntPtr.Zero) Look.Blur(back.H, "dock"); }
         protected override void OnClosed(EventArgs e) { base.OnClosed(e); Look.Changed -= Restyle; tick.Stop(); bar.Remove(); View.Dispose(); back.Close(); Me = null; }
 
         public void Relayout()
@@ -128,7 +143,7 @@ namespace DockFinder
                 N.SetWindowPos(H, N.TOPMOST, r.L, r.T + (Edge == 0 ? got.B - b.B : Edge == 3 ? got.T - b.T : 0), r.W, r.H, N.SWP_NOACTIVATE);
             }
             else bar.Remove();
-            View.Wake();
+            View.NewGlass();
         }
         /// 0 always (reserves space) 1 overlay 2 auto-hide 3 smart 4 hotkey only 5 desktop only
         public int Mode { get { return Cfg.I("normal.displaymode", 0); } }
@@ -140,7 +155,7 @@ namespace DockFinder
             bool full = Tracker.FullScreen(Mon); double span = Cfg.D("normal.actbarwidth", 100) / 100; int len = Vert ? b.H : b.W, mid = (Vert ? (b.T + b.B) / 2 : (b.L + b.R) / 2) + (int)(len * Cfg.D("normal.actbaroffset") / 100);
             bool near = inMon && d <= Math.Max(0, Cfg.I("normal.actbarheight", 2) - 2) && Math.Abs((Vert ? c.Y : c.X) - mid) <= len * span / 2;
             atEdge = near ? atEdge + 50 : 0; bool reveal = atEdge >= Cfg.D("normal.mouseactsleep", 1) * 100;
-            bool over = View.Over || View.Dragging || Preview.IsOpen || Popup.Open.Any(p => p.Key != null && p.Key.StartsWith("dock"));
+            bool over = View.Over || View.Dragging || View.DropOver || Preview.IsOpen || Popup.Open.Any(p => p.Key != null && p.Key.StartsWith("dock"));
             bool hide;
             switch (Mode)
             {
@@ -149,9 +164,10 @@ namespace DockFinder
             string app = Tracker.Front == null ? null : Cfg.S("showmode." + Tracker.Front.Exe, null); if (app == "1") hide = false; if (app == "2") hide = true; if (Tracker.DesktopFront && Mode != 5) { int dm = Cfg.I("showmode.desktop"); if (dm == 1) hide = false; if (dm == 2) hide = true; }
             if (full) hide = true; if (hide && (over || (reveal && !full)) && !(Mode == 4 && !HotShown && !over)) hide = false; if (StageOrPad()) hide = false;
             if (!hide && hidden && !Launchpad.IsOpen && over == false && !reveal && (Mode == 2)) hide = true;
-            hidden = hide; View.HideTo = hide ? 1 : 0; if (Math.Abs(View.HideTo - View.Hide) > 0.001) View.Wake();
-            if (++slowCount % 20 == 0) { View.SlowTick(); if (!full && View.Hide < 1) { N.SetWindowPos(H, N.TOPMOST, 0, 0, 0, 0, N.SWP_NOMOVE | N.SWP_NOSIZE | N.SWP_NOACTIVATE | N.SWP_NOSENDCHANGING); } }
+            if (!hide && View.HideTo == 1 && View.Hide > 0.98) View.Shoot(); hidden = hide; View.HideTo = hide ? 1 : 0; if (Math.Abs(View.HideTo - View.Hide) > 0.001) View.Wake();
+            if (Second()) View.EverySecond(); if (++slowCount % 20 == 0) { View.SlowTick(); if (!full && View.Hide < 1) { N.SetWindowPos(H, N.TOPMOST, 0, 0, 0, 0, N.SWP_NOMOVE | N.SWP_NOSIZE | N.SWP_NOACTIVATE | N.SWP_NOSENDCHANGING); } }
         }
+        int sec = -1; bool Second() { int s = DateTime.Now.Second; if (s == sec) return false; sec = s; return true; }
         bool StageOrPad() { return Launchpad.IsOpen; }
         bool Covered()
         {
@@ -173,22 +189,40 @@ namespace DockFinder
     {
         readonly DockWindow win; public List<DockItem> Items = new List<DockItem>(); List<DockItem> pinned = new List<DockItem>();
         public double Base, Max, Gap, EdgeGap, PadV, Hide, HideTo; double amp, mouse; public bool Over; bool magnify; int effect; bool running; TimeSpan last; double clock;
-        DockItem hover, pressed; Point downAt; public bool Dragging; bool dragOut; Ghost ghost; DispatcherTimer preview; bool dropOver; int dropAt = -1; DockItem dropOn;
+        DockItem hover, pressed; Point downAt; public bool Dragging; bool dragOut; double grab, dragU, dragV; Ghost ghost; DispatcherTimer preview; bool dropOver; int dropAt = -1; DockItem dropOn;
         Skin skin; bool fade; int minPos;
 
         public DockView(DockWindow w)
         {
             win = w; AllowDrop = true; ReadConfig(); pinned = File.Exists(DockWindow.IcoFile) ? DockItem.Load(DockWindow.IcoFile) : Default(); Rebuild(true);
-            Tracker.Changed += OnWins; Tracker.Minimizing += OnMin; Tracker.Flash += OnFlash; Weather.Changed += SlowTick; Tracker.FrontChanged += Wake; Progress.Changed += Wake;
+            Tracker.Changed += OnWins; Tracker.Minimizing += OnMin; Tracker.Flash += OnFlash; Weather.Changed += SlowTick; Tracker.FrontChanged += Wake; Progress.Changed += Wake; Tracker.Changed += Soon; Tracker.FrontChanged += Soon;
             preview = new DispatcherTimer(); preview.Tick += (s, e) => { preview.Stop(); if (hover != null && Over && !Dragging && !Popup.Open.Any(p => p.Dismiss)) Preview.ShowFor(hover, RectPx(hover), win.Edge); };
         }
-        public void Dispose() { Tracker.Changed -= OnWins; Tracker.Minimizing -= OnMin; Tracker.Flash -= OnFlash; Weather.Changed -= SlowTick; Tracker.FrontChanged -= Wake; Progress.Changed -= Wake; CompositionTarget.Rendering -= Frame; foreach (var i in Items) if (i.Thumb != null) i.Thumb.Dispose(); Preview.Hide(); }
+        public void Dispose() { wheel.Off(); if (soon != null) soon.Stop(); Tracker.Changed -= Soon; Tracker.FrontChanged -= Soon; Tracker.Changed -= OnWins; Tracker.Minimizing -= OnMin; Tracker.Flash -= OnFlash; Weather.Changed -= SlowTick; Tracker.FrontChanged -= Wake; Progress.Changed -= Wake; CompositionTarget.Rendering -= Frame; foreach (var i in Items) if (i.Thumb != null) i.Thumb.Dispose(); Preview.Hide(); }
 
         static List<DockItem> Default()
         {
             var l = new List<DockItem> { new DockItem { Kind = Kind.App, Pinned = true, Tag = "Explorer", Path = @"C:\Windows\explorer.exe", Match = @"C:\Windows\explorer.exe" }, DockItem.Of(Kind.Launchpad, "Launchpad"), DockItem.Of(Kind.Calendar), DockItem.Of(Kind.Control, "Control Panel") };
             foreach (var p in new[] { @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" }) if (File.Exists(p)) l.Add(new DockItem { Kind = Kind.App, Pinned = true, Path = p, Match = p, Tag = "Microsoft Edge" });
             l.Add(DockItem.Of(Kind.Trash, "Trash")); return l;
+        }
+        // ---- glass: what lies behind the Dock. A picture is taken before it comes out, and again when other windows come or go.
+        Lens.Shot shot, was; double mix = 1; bool looking; DispatcherTimer soon;
+        /// With its own strip of the screen there is only wallpaper behind the Dock.
+        bool Live { get { return Look.Glass == 5 && skin == null && !(win.Mode == 0 && Cfg.B("normal.windowsborder", true)); } }
+        RECT Strip() { RECT r; N.GetWindowRect(win.H, out r); return r; }
+        public void NewGlass() { shot = was = null; Soon(); Wake(); }
+        public void Shoot() { was = null; mix = 1; shot = Live ? Lens.Take(Strip(), Look.Radius("dock")) : null; }
+        void Soon() { if (!Live) return; if (soon == null) { soon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(420) }; soon.Tick += (s, e) => { soon.Stop(); Look2(); }; } soon.Stop(); soon.Start(); }
+        async void Look2()
+        {
+            if (!Live || looking || Hide > 0.9 || win.H == IntPtr.Zero) return; if (Dragging) { Soon(); return; } looking = true;
+            try { var r = Strip(); double q = Look.Radius("dock"); var own = Popup.Open.Select(p => p.H).Concat(new[] { win.H }).ToList(); var s = await System.Threading.Tasks.Task.Run(() => Lens.Take(r, q, own)); if (s == null || !Live || Hide > 0.9) return; was = shot; shot = s; mix = was == null ? 1 : 0; Wake(); } catch (Exception e) { Log.Write("dock glass", e); } finally { looking = false; }
+        }
+        static readonly Pen[] shade = Enumerable.Range(1, 10).Select(i => { var p = new Pen(Look.Br(Color.FromArgb((byte)(20 * Math.Pow(1 - (i - 1) / 10.0, 2) + 1), 0, 0, 0)), 1.6); p.Freeze(); return p; }).ToArray();
+        void Glassy(DrawingContext dc, Rect r, Geometry g, Color tint)
+        {
+            var px = ToPx(r); if (shot != null && shot.Has(px)) { if (was != null && mix < 1) { dc.DrawGeometry(Lens.Behind(was, px), null, g); dc.PushOpacity(mix); } dc.DrawGeometry(Lens.Behind(shot, px), null, g); if (was != null && mix < 1) dc.Pop(); } else dc.DrawGeometry(Paper.Behind(px, Look.Radius("dock")), null, g); dc.DrawGeometry(Look.Br(tint), null, g);
         }
         public void ReadConfig()
         {
@@ -209,7 +243,7 @@ namespace DockFinder
         void Rebuild2(bool first)
         {
             bool showRun = Cfg.B("normal.runicon", true), intoIcon = Cfg.B("minimize.mintoico", true); var block = Cfg.List("normal.runblacklist");
-            var free = Tracker.Wins.ToList(); foreach (var p in pinned) { p.Wins = free.Where(p.Owns).ToList(); if (p.Wins.Count > 0 && Tracker.Front != null && p.Wins.Contains(Tracker.Front)) p.Attention = false; } free.RemoveAll(w => pinned.Any(p => p.Owns(w)));
+            DockItem.WebApps.Clear(); foreach (var p in pinned) if (Pins.Web(p.Match)) DockItem.WebApps.Add(p.Match); var free = Tracker.Wins.ToList(); foreach (var p in pinned) { p.Wins = free.Where(p.Owns).ToList(); if (p.Wins.Count > 0 && Tracker.Front != null && p.Wins.Contains(Tracker.Front)) p.Attention = false; } free.RemoveAll(w => pinned.Any(p => p.Owns(w)));
             var runs = new List<DockItem>();
             if (showRun) foreach (var g in free.GroupBy(w => w.Key).Where(g => g.Key != "" && !block.Contains(g.First().Exe)))
                 {
@@ -221,7 +255,7 @@ namespace DockFinder
             var mins = new List<DockItem>();
             if (!intoIcon) foreach (var w in Tracker.Wins.Where(w => w.Min))
                 { var it = Items.FirstOrDefault(i => i.Kind == Kind.MinWin && i.GrowTo > 0 && i.Wins[0].H == w.H); if (it == null) { it = new DockItem { Kind = Kind.MinWin, Grow = first ? 1 : 0 }; it.Wins.Add(w); it.LoadIcon(); } mins.Add(it); }
-            var list = new List<DockItem>(); var tail = pinned.Count > 0 && pinned[pinned.Count - 1].Kind == Kind.Trash ? pinned.Skip(pinned.FindLastIndex(p => p.IsApp || p.Kind == Kind.Launchpad || p.Kind == Kind.Control || p.Kind == Kind.Separator) + 1).ToList() : new List<DockItem>();
+            var list = new List<DockItem>(); var tail = pinned.Count > 0 && pinned[pinned.Count - 1].Kind == Kind.Trash ? pinned.Skip(pinned.FindLastIndex(p => p.IsApp || p.Kind == Kind.Group || p.Kind == Kind.Launchpad || p.Kind == Kind.Control || p.Kind == Kind.Separator) + 1).ToList() : new List<DockItem>();
             list.AddRange(pinned.Take(pinned.Count - tail.Count));
             if (runs.Count > 0) { if (Cfg.B("normal.runicontag", true) && list.Count > 0) list.Add(Sep("run")); list.AddRange(runs); }
             // minimised windows: 0 at the end behind a separator, 1 at the end, 2 beside their own app icon
@@ -235,8 +269,11 @@ namespace DockFinder
         }
         readonly Dictionary<string, DockItem> seps = new Dictionary<string, DockItem>();
         DockItem Sep(string id) { DockItem s; if (!seps.TryGetValue(id, out s)) seps[id] = s = new DockItem { Kind = Kind.Separator, Path = id, Grow = 1 }; s.GrowTo = 1; return s; }
-        public void Pin(DockItem it, int at = -1) { it.Pinned = true; pinned.Remove(it); if (at < 0 || at > pinned.Count) at = pinned.Count > 0 && pinned[pinned.Count - 1].Kind == Kind.Trash ? pinned.Count - 1 : pinned.Count; pinned.Insert(at, it); it.LoadIcon(); Save(); Rebuild(false); }
+        public bool DropOver { get { return dropOver; } }
+        public void Pin(DockItem it, int at = -1) { it.Pinned = true; pinned.Remove(it); if (at < 0 || at >= pinned.Count) at = pinned.Count > 0 && pinned[pinned.Count - 1].Kind == Kind.Trash ? pinned.Count - 1 : pinned.Count; pinned.Insert(at, it); it.LoadIcon(); Save(); Rebuild(false); }
         public void Unpin(DockItem it) { pinned.Remove(it); if (it.IsApp && it.Wins.Count > 0) { it.Pinned = false; } Save(); Rebuild(false); }
+        /// The place behind the last program, in front of the folders and the trash.
+        public int AppsEnd() { return pinned.FindLastIndex(p => p.IsApp || p.Kind == Kind.Launchpad || p.Kind == Kind.Group) + 1; }
         public bool HasPinned(string path) { return pinned.Any(p => string.Equals(p.Path, path, StringComparison.OrdinalIgnoreCase) || string.Equals(p.Match, path, StringComparison.OrdinalIgnoreCase)); }
         public static DockItem FromFile(string f)
         {
@@ -253,8 +290,9 @@ namespace DockFinder
             if (DateTime.Now.Day != day) { day = DateTime.Now.Day; foreach (var i in Items.Where(i => i.Kind == Kind.Calendar)) i.LoadIcon(); Wake(); }
             Sys.CheckTrash(); if (trash != Sys.TrashFull) { trash = Sys.TrashFull; foreach (var i in Items.Where(i => i.Kind == Kind.Trash)) i.LoadIcon(); Wake(); }
             foreach (var i in Items.Where(i => i.Kind == Kind.Weather)) { if (i.Icon != Weather.Icon) { i.Icon = Weather.Icon; Wake(); } }
-            if (Hide < 1 && Items.Any(i => i.Kind == Kind.Clock || i.Kind == Kind.Battery)) Wake();
+            if (Hide < 1 && Items.Any(i => i.Kind == Kind.Battery)) Wake(); if (Hide < 0.5 && shot == null && Live) Look2();
         }
+        public void EverySecond() { if (Hide < 1 && Items.Any(i => i.Kind == Kind.Clock)) Wake(); }
 
         // ---- animation loop: runs only while something moves
         public void Wake() { if (!running) { running = true; last = TimeSpan.Zero; CompositionTarget.Rendering += Frame; } }
@@ -262,11 +300,13 @@ namespace DockFinder
         {
             var t = ((RenderingEventArgs)e).RenderingTime; if (t == last) return; double dt = last == TimeSpan.Zero ? 0.016 : Math.Min(0.05, (t - last).TotalSeconds); last = t; clock += dt; bool busy = false;
             if (Popup.Quiet && Cfg.I("debug.hover") > 0) { Over = true; mouse = Cfg.I("debug.hover"); var dh = Hit(win.Vert ? new Point(ActualWidth / 2, mouse) : new Point(mouse, ActualHeight - 30)); if (dh != hover) { hover = dh; if (dh != null && dh.IsApp && dh.Wins.Count > 0) { preview.Interval = TimeSpan.FromMilliseconds(400); preview.Start(); } } }
+            if (Popup.Quiet && Cfg.S("debug.drag") != "") { busy = true; if (clock > 0.5) TestDrag(); }
             Func<double, double, double, double> go = (v, to, sp) => { double n = v + (to - v) * (1 - Math.Exp(-dt * sp)); if (Math.Abs(n - to) < 0.004) return to; busy = true; return n; };
-            amp = go(amp, (Over || dropOver) && magnify && !(Dragging && dragOut) ? 1 : 0, 16); Hide = go(Hide, HideTo, 11);
-            foreach (var i in Items) { i.Grow = go(i.Grow, i.Ghost && dragOut ? 0 : i.GrowTo, 13); i.Press = go(i.Press, i == pressed && !Dragging ? 1 : 0, 25); if (i.BounceAt >= 0) { double el = clock - i.BounceAt; if (el > (i.Attention ? 2.6 : 5.2) || (!i.Attention && i.Wins.Count > 0 && el % 0.65 < 0.03 && el > 0.6)) i.BounceAt = -1; else busy = true; } }
+            amp = go(amp, (Over || dropOver) && magnify && !(Dragging && dragOut) ? 1 : 0, 16); if (was != null) { mix = go(mix, 1, 9); if (mix >= 1) was = null; } Hide = go(Hide, HideTo, 11);
+            foreach (var i in Items) { i.Grow = go(i.Grow, i.Ghost && dragOut ? 0 : i.GrowTo, 13); i.Press = go(i.Press, i == pressed && !Dragging ? 1 : 0, 25); if (i.BounceAt >= 0) { double el = clock - i.BounceAt; if (el > (i.Attention ? 2.6 : 5.2) || (!i.Attention && i.Wins.Count > 0 && el % 0.65 < 0.03 && el > 0.6)) i.BounceAt = -1; else busy = true; }
+                bool held = Dragging && i == pressed; i.Held = go(i.Held, held ? 1 : 0, 18); if (held) continue; i.OffU = Math.Abs(i.OffU) < 0.3 ? 0 : go(i.OffU, 0, 14); i.OffV = Math.Abs(i.OffV) < 0.3 ? 0 : go(i.OffV, 0, 14); }
             Items.RemoveAll(i => { if (i.GrowTo == 0 && i.Grow <= 0.01) { if (i.Thumb != null) { i.Thumb.Dispose(); i.Thumb = null; } return true; } return false; });
-            if (Hide < 1 && Progress.Moving) busy = true; Opacity = fade && Hide < 0.995 ? 1 - Hide : 1; Arrange2(); InvalidateVisual(); if (!busy) { CompositionTarget.Rendering -= Frame; running = false; }
+            if (Hide < 1 && Progress.Moving) busy = true; Opacity = fade && Hide < 0.995 ? 1 - Hide : 1; Arrange2(); InHand(); InvalidateVisual(); if (!busy) { CompositionTarget.Rendering -= Frame; running = false; }
         }
 
         double W(DockItem i) { return i.Kind == Kind.Separator ? 14 : i.Kind == Kind.MinWin ? Base * 1.25 : Base; }
@@ -292,7 +332,9 @@ namespace DockFinder
             switch (win.Edge) { case 0: return new Rect(u, ActualHeight - v - sv, su, sv); case 3: return new Rect(u, v, su, sv); case 1: return new Rect(v, u, sv, su); default: return new Rect(ActualWidth - v - sv, u, sv, su); }
         }
         double Lift(DockItem i) { if (i.BounceAt < 0) return 0; double e = (clock - i.BounceAt) % 0.65 / 0.65; return Math.Sin(e * Math.PI) * Base * 0.62; }
-        Rect IconRect(DockItem i) { double s = i.Size; return i.Kind == Kind.MinWin ? At(i.Pos, EdgeGap + PadV + Lift(i), s, s * 0.72) : At(i.Pos, EdgeGap + PadV + Lift(i), s, s); }
+        Rect IconRect(DockItem i) { double s = i.Size, u = i.Pos + i.OffU, v = EdgeGap + PadV + Lift(i) + i.OffV; if (i.Kind == Kind.MinWin) return At(u, v, s, s * 0.72); if (i.Held > 0) { double z = s + (Math.Max(s, Base * 1.12) - s) * i.Held; u -= (z - s) / 2; v -= (z - s) / 2; s = z; } return At(u, v, s, s); }
+        /// The dragged icon hangs on the pointer; its place in the row stays open below it.
+        void InHand() { if (!Dragging || dragOut || pressed == null) return; pressed.OffU = dragU - pressed.Pos - pressed.Size / 2; pressed.OffV = Math.Max(-EdgeGap - PadV, Math.Min(win.Thick - Base * 1.2 - EdgeGap - PadV, dragV - EdgeGap - PadV - pressed.Size / 2)); }
         public RECT ToPx(Rect r) { RECT w; N.GetWindowRect(win.H, out w); double s = win.Mon.Scale; return new RECT(w.L + (int)(r.X * s), w.T + (int)(r.Y * s), w.L + (int)(r.Right * s), w.T + (int)(r.Bottom * s)); }
         public RECT RectPx(DockItem i) { return ToPx(IconRect(i)); }
         public RECT RestRectPx() { double h = Hide; Hide = 0; double t = Items.Sum(i => (W(i) + Gap) * i.Grow) + Gap, l = win.Vert ? ActualHeight : ActualWidth; var r = ToPx(At((l - t) / 2, EdgeGap, t, Base + PadV * 2)); Hide = h; return r; }
@@ -301,39 +343,39 @@ namespace DockFinder
 
         protected override void OnRender(DrawingContext dc)
         {
-            if (ActualWidth < 2 || (win.Vert ? ActualHeight : ActualWidth) < 200) return; if (Hide > 0.995) { win.MoveBack(new Rect(), 0, false); if (Cfg.B("normal.actbarshow") && win.Mode != 4) { double L = win.Vert ? ActualHeight : ActualWidth, sl = L * Cfg.D("normal.actbarwidth", 100) / 100 - 8, sh = Math.Max(3, Cfg.D("normal.actbarheight", 2)), h0 = Hide; Hide = 0; var pr = At(L / 2 + L * Cfg.D("normal.actbaroffset") / 100 - sl / 2, 1, sl, sh); Hide = h0; dc.DrawRoundedRectangle(Look.Br(Look.Pick("themes.actbarcolor", Color.FromArgb(150, 160, 160, 170))), null, pr, sh / 2, sh / 2); } foreach (var i in Items) if (i.Thumb != null) i.Thumb.Move(new RECT(-9000, -9000, -8990, -8990)); return; }
+            if (ActualWidth < 2 || (win.Vert ? ActualHeight : ActualWidth) < 200) return; if (Hide > 0.995) { win.MoveBack(new Rect(), 0, false); if (Cfg.B("normal.actbarshow") && win.Mode != 4) { double L = win.Vert ? ActualHeight : ActualWidth, sl = L * Cfg.D("normal.actbarwidth", 100) / 100 - 8, sh = Math.Max(3, Cfg.D("normal.actbarheight", 2)), h0 = Hide; Hide = 0; var pr = At(L / 2 + L * Cfg.D("normal.actbaroffset") / 100 - sl / 2, 1, sl, sh); Hide = h0; dc.DrawRoundedRectangle(Look.Br(Look.Pick("themes.actbarcolor", Color.FromArgb(150, 160, 160, 170))), null, pr, sh / 2, sh / 2); } foreach (var i in Items) if (i.Thumb != null) i.Thumb.Move(new RECT(-9000, -9000, -8990, -8990)); wheel.Off(); return; }
             var bg = At(barStart, EdgeGap, Math.Max(1, barLen), Base + PadV * 2); double rad = Cfg.D("themes.radius_dock", 32) / 100 * (Base + PadV * 2);
             if (skin != null) { skin.Draw(dc, bg, win.Edge); win.MoveBack(new Rect(), 0, false); }
             else
             {
-                bool frost = Look.Glass == 4; win.MoveBack(bg, rad, !frost && !(fade && Hide > 0.25)); var q = bg; q.Inflate(-0.5, -0.5);
-                for (int i = 1; i <= 5; i++) { var z = bg; z.Inflate(i, i); dc.DrawRoundedRectangle(null, new Pen(Look.Br(Color.FromArgb((byte)(16 - i * 3), 0, 0, 0)), 1.5), z, rad + i, rad + i); }
-                if (frost) { dc.DrawRoundedRectangle(Paper.Behind(ToPx(bg), Look.Radius("dock")), null, bg, rad, rad); dc.DrawRoundedRectangle(Look.Br(Look.A(Look.Opacity("dock"), Look.Tint)), null, bg, rad, rad); }
-                double st = Cfg.B("themes.enable_dock") ? Cfg.D("themes.stroke_dock", 40) / 100 : 0.4; dc.DrawRoundedRectangle(null, new Pen(Look.Br(Color.FromArgb((byte)(255 * st * (Look.Dark ? 0.5 : 1)), 255, 255, 255)), 1.2), q, rad, rad);
+                bool frost = Look.Glass >= 4; win.MoveBack(bg, rad, !frost && !(fade && Hide > 0.25)); var q = bg; q.Inflate(-0.5, -0.5); rad = Math.Min(rad, Math.Min(bg.Width, bg.Height) / 2);
+                for (int i = 1; i <= shade.Length; i++) { var z = bg; z.Inflate(i, i); z.Offset(0, win.Vert ? 0 : 1); dc.DrawRoundedRectangle(null, shade[i - 1], z, rad + i, rad + i); }
+                if (frost) Glassy(dc, bg, new RectangleGeometry(bg, rad, rad), shot != null ? Lens.Tint("dock", shot, ToPx(bg)) : Look.A(Look.Opacity("dock"), Look.Tint)); bool shine = Lens.Shine; if (shine) dc.DrawRoundedRectangle(Lens.Gloss, null, bg, rad, rad);
+                double st = Cfg.B("themes.enable_dock") ? Cfg.D("themes.stroke_dock", 40) / 100 : 0.4; if (shine) { dc.PushOpacity(Math.Min(1, st * 2)); dc.DrawRoundedRectangle(null, new Pen(Lens.Rim, 1.1), q, rad, rad); dc.Pop(); } else dc.DrawRoundedRectangle(null, new Pen(Look.Br(Color.FromArgb((byte)(255 * st * (Look.Dark ? 0.5 : 1)), 255, 255, 255)), 1.2), q, rad, rad);
             }
             var hit = Look.Br(Color.FromArgb(1, 0, 0, 0)); dc.DrawRectangle(hit, null, At(barStart, 0, Math.Max(1, barLen), Base + PadV * 2 + EdgeGap)); bool reflect = Cfg.B("themes.enable_iconreflection") && win.Edge == 0;
-            foreach (var i in Items.ToList())
+            DockItem gear = null; foreach (var i in Items.OrderBy(i => i.Held > 0))
             {
-                if (i.Grow < 0.02) continue; var r = IconRect(i);
-                if (i.Kind == Kind.Separator) { var m = i.Pos + i.Size / 2; if (skin != null && skin.Sep != null) dc.DrawImage(skin.Sep, At(m - 4, EdgeGap + PadV, 8, Base)); else dc.DrawRectangle(Look.Br(Look.Dark ? Color.FromArgb((byte)(70 * i.Grow), 255, 255, 255) : Color.FromArgb((byte)(60 * i.Grow), 0, 0, 0)), null, At(m - 0.5, EdgeGap + PadV + 3, 1, Base - 6)); continue; }
-                if (i.Ghost) continue; var hitR = r; if (amp > 0) dc.DrawRectangle(hit, null, hitR);
+                if (i.Ghost && dragOut || i.Grow < 0.02 && !i.Ghost) continue; var r = IconRect(i);
+                if (i.Kind == Kind.Separator) { var m = i.Pos + i.OffU + i.Size / 2; if (skin != null && skin.Sep != null) dc.DrawImage(skin.Sep, At(m - 4, EdgeGap + PadV, 8, Base)); else dc.DrawRectangle(Look.Br(Look.Dark ? Color.FromArgb((byte)(70 * i.Grow), 255, 255, 255) : Color.FromArgb((byte)(60 * i.Grow), 0, 0, 0)), null, At(m - 0.5, EdgeGap + PadV + 3, 1, Base - 6)); continue; }
+                var hitR = r; if (amp > 0) dc.DrawRectangle(hit, null, hitR);
                 bool hot = i == hover && Over; if (hot && (effect == 2 || effect == 5)) { var z = r; z.Inflate(3, 3); dc.DrawRoundedRectangle(Look.Br(Color.FromArgb(60, 255, 255, 255)), null, z, 10, 10); }
                 if (hot && effect >= 3) { double a = Cfg.D("normal.dockicoeffect_bglight", 50) / 100; var z = r; z.Inflate(r.Width * .28, r.Height * .28); dc.DrawRectangle(new RadialGradientBrush(Color.FromArgb((byte)(150 * a), 255, 255, 255), Color.FromArgb(0, 255, 255, 255)), null, z); }
-                dc.PushOpacity(Math.Min(1, i.Grow));
+                dc.PushOpacity(i.Ghost ? 1 : Math.Min(1, i.Grow));
                 if (i.Kind == Kind.MinWin)
                 {
                     var o = r; if (i.Thumb == null && i.Grow > 0.9 && i.Wins.Count > 0 && !Genie.Busy(i.Wins[0].H)) i.Thumb = new GlassThumb(i.Wins[0].H); if (i.Thumb != null) i.Thumb.Move(ToPx(r)); else dc.DrawRoundedRectangle(Look.CardB, null, r, 5, 5);
                     if (i.Icon != null) { double z = r.Width * 0.42; i.Thumb?.Badge(i.Icon, ToPx(new Rect(r.Right - z * 0.85, r.Bottom - z * 0.8, z, z))); }
                 }
                 else if (i.Kind == Kind.Clock && i.IconFile == null) Art.Clock(dc, r, DateTime.Now);
-                else if (i.Icon != null) { dc.DrawImage(i.Icon, r); if (reflect) Reflect(dc, i.Icon, r); }
+                else if (i.Icon != null) { bool turn = i.Wheel != null && gear == null && i.Grow > 0.5 && Hide < 0.995; if (turn) { gear = i; wheel.At(i, r); } dc.DrawImage(turn ? i.Still : i.Icon, r); if (reflect) Reflect(dc, i.Icon, r); }
                 if (i.Kind == Kind.Battery) Art.Txt(dc, Sys.BatteryPct + "%", r.Width * 0.17, Brushes.White, r.X + r.Width / 2, r.Y + r.Height * 0.74, FontWeights.Bold);
                 if (hot && (effect == 3 || effect == 4 || effect == 5) && i.Icon != null) { dc.PushOpacityMask(new ImageBrush(i.Icon)); dc.DrawRectangle(Look.Br(Color.FromArgb((byte)(Cfg.D("normal.dockicoeffect_icolight", 50) * 0.9), 255, 255, 255)), null, r); dc.Pop(); }
                 if ((i.Press > 0.02 || i == dropOn) && i.Icon != null) { dc.PushOpacityMask(new ImageBrush(i.Icon)); dc.DrawRectangle(Look.Br(Color.FromArgb((byte)(90 * Math.Max(i.Press, i == dropOn ? 1 : 0)), 0, 0, 0)), null, r); dc.Pop(); }
                 dc.Pop();
-                if (i.IsApp && i.Wins.Count > 0 && Cfg.B("normal.isrunning", true))
+                if (i.IsApp && i.Wins.Count > 0 && !i.Ghost && Cfg.B("normal.isrunning", true))
                 {
-                    double m = i.Pos + i.Size / 2; bool front = Tracker.Front != null && i.Wins.Contains(Tracker.Front) && !Tracker.Front.Min;
+                    double m = i.Pos + i.OffU + i.Size / 2; var fw = Tracker.OwnFront ?? Tracker.Front; bool front = fw != null && i.Wins.Contains(fw) && !fw.Min;
                     if (skin != null && skin.Run != null) { double rw = skin.Run.Width * 0.8, rh = skin.Run.Height * 0.8; dc.DrawImage(skin.Run, At(m - rw / 2, EdgeGap + skin.RunOffset, rw, rh)); }
                     else dc.DrawRoundedRectangle(front ? Look.AccentB : Look.Br(Look.Dark ? Color.FromArgb(220, 255, 255, 255) : Color.FromArgb(170, 0, 0, 0)), null, At(m - (front ? 4 : 2), EdgeGap + Math.Max(0.5, PadV / 2 - 2), front ? 8 : 4, 4), 2, 2);
                 }
@@ -341,8 +383,21 @@ namespace DockFinder
                 if (i.Attention) { double z = Math.Max(12, r.Width * 0.27); dc.DrawEllipse(Look.Br(Color.FromRgb(255, 59, 48)), new Pen(Brushes.White, 1), new Point(r.Right - z * 0.55, r.Y + z * 0.6), z / 2, z / 2); }
             }
             if (hover != null && Over && !Dragging && hover.Kind != Kind.Separator && Cfg.B("normal.showicontag", true) && !Preview.IsOpen && Hide < 0.3) Label(dc, hover);
-            if (Dragging && dragOut && pressed != null && pressed.Pinned) { }
+            if (gear == null) wheel.Off();
         }
+        /// The gear turns in a layer of its own, so the rest of the Dock is not drawn again for it.
+        class Turner : DrawingVisual
+        {
+            readonly RotateTransform turn = new RotateTransform(); readonly MatrixTransform place = new MatrixTransform(); DockItem of; double speed, from, since; bool on; object drawn;
+            public Turner() { var g = new TransformGroup(); g.Children.Add(turn); g.Children.Add(place); Transform = g; }
+            public void At(DockItem i, Rect r)
+            {
+                if (drawn != i.Wheel) { using (var dc = RenderOpen()) dc.DrawImage(i.Wheel, new Rect(0, 0, 256, 256)); drawn = i.Wheel; } turn.CenterX = i.Axis.X; turn.CenterY = i.Axis.Y; place.Matrix = new Matrix(r.Width / 256, 0, 0, r.Height / 256, r.X, r.Y); Opacity = Math.Min(1, i.Grow); of = i;
+                if (on && speed == Motion.GearTime) return; from = turn.Angle; since = Beat.Now; speed = Motion.GearTime; on = true; Beat.On(this, now => turn.Angle = (from + (now - since) / speed * (Cfg.B("visual.gearleft") ? -360 : 360)) % 360);
+            }
+            public void Off() { if (!on) return; Beat.Off(this); on = false; Opacity = 0; }
+        }
+        readonly Turner wheel = new Turner(); protected override int VisualChildrenCount { get { return 1; } } protected override Visual GetVisualChild(int i) { return wheel; }
         static void Reflect(DrawingContext dc, ImageSource s, Rect r)
         {
             double op = 1 - Cfg.D("themes.opacity_iconreflection", 60) / 100, off = Cfg.D("themes.offset_iconreflection", 0); dc.PushOpacityMask(new LinearGradientBrush(Color.FromArgb((byte)(255 * op), 0, 0, 0), Colors.Transparent, 90) { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(0, r.Bottom), EndPoint = new Point(0, r.Bottom + r.Height * 0.45) });
@@ -355,7 +410,9 @@ namespace DockFinder
             if (win.Edge == 0) { x = r.X + r.Width / 2 - w / 2; y = r.Y - h - 11; arrow = Geometry.Parse("M-6,0 L6,0 L0,6 Z"); } else if (win.Edge == 3) { x = r.X + r.Width / 2 - w / 2; y = r.Bottom + 11; arrow = Geometry.Parse("M-6,0 L6,0 L0,-6 Z"); } else if (win.Edge == 1) { x = r.Right + 11; y = r.Y + r.Height / 2 - h / 2; arrow = Geometry.Parse("M0,-6 L0,6 L-6,0 Z"); } else { x = r.X - w - 11; y = r.Y + r.Height / 2 - h / 2; arrow = Geometry.Parse("M0,-6 L0,6 L6,0 Z"); }
             if (!win.Vert) x = Math.Max(4, Math.Min(ActualWidth - w - 4, x)); var c = Look.Dark ? Color.FromArgb(238, 48, 48, 52) : Color.FromArgb(242, 244, 244, 247); if (Cfg.B("themes.enable_icontag")) c.A = (byte)(Cfg.D("themes.opacity_icontag", 90) * 2.55);
             var ap = win.Edge == 0 ? new Point(r.X + r.Width / 2, y + h) : win.Edge == 3 ? new Point(r.X + r.Width / 2, y) : win.Edge == 1 ? new Point(x, r.Y + r.Height / 2) : new Point(x + w, r.Y + r.Height / 2);
-            dc.PushTransform(new TranslateTransform(ap.X, ap.Y)); dc.DrawGeometry(Look.Br(c), null, arrow); dc.Pop(); dc.DrawRoundedRectangle(Look.Br(c), new Pen(Look.LineB, 0.8), new Rect(x, y, w, h), 6, 6); dc.DrawText(t, new Point(x + 11, y + 5));
+            var box = new Rect(x, y, w, h); arrow = arrow.Clone(); arrow.Transform = new TranslateTransform(ap.X, ap.Y); var one = Geometry.Combine(new RectangleGeometry(box, 7, 7), arrow, GeometryCombineMode.Union, null);
+            for (int k = 1; k <= 6; k++) { var z = box; z.Inflate(k, k); dc.DrawRoundedRectangle(null, shade[k + 1], z, 7 + k, 7 + k); }
+            if (Look.Glass == 5 && shot != null && !Cfg.B("themes.enable_icontag")) Glassy(dc, one.Bounds, one, Lens.Tint("window", shot, ToPx(box))); else dc.DrawGeometry(Look.Br(c), null, one); dc.DrawGeometry(null, new Pen(Lens.Shine ? Lens.Rim : Look.LineB, 0.8), one); dc.DrawText(t, new Point(x + 11, y + 5));
         }
 
         // ---- mouse
@@ -384,14 +441,25 @@ namespace DockFinder
         public Point AnchorAlign { get { return win.Edge == 0 ? new Point(0.5, 1) : win.Edge == 3 ? new Point(0.5, 0) : win.Edge == 1 ? new Point(0, 0.5) : new Point(1, 0.5); } }
 
         // ---- drag to reorder / remove
-        void BeginDrag() { Dragging = true; preview.Stop(); Preview.Hide(); pressed.Ghost = true; ghost = new Ghost(pressed.Kind == Kind.Separator ? null : pressed.Icon, Base * 1.15); ghost.Show(); }
+        double Away(Point p) { return win.Edge == 0 ? ActualHeight - p.Y : win.Edge == 3 ? p.Y : win.Edge == 1 ? p.X : ActualWidth - p.X; }
+        void BeginDrag()
+        {
+            Dragging = true; hover = null; preview.Stop(); Preview.Hide(); pressed.Ghost = true; grab = (win.Vert ? downAt.Y : downAt.X) - pressed.Pos - pressed.Size / 2; if (Math.Abs(grab) > pressed.Size / 2) grab = 0;
+            // outside the Dock's own window the picture is carried by a small window
+            var pic = pressed.Icon; if (pressed.Kind == Kind.Clock && pressed.IconFile == null) pic = Icons.Render(dc => Art.Clock(dc, new Rect(0, 0, 256, 256), DateTime.Now)); ghost = new Ghost(pressed.Kind == Kind.Separator ? null : pic, Base * 1.12); ghost.Show();
+        }
         void Drag(Point p)
         {
-            ghost.Follow(); double v = win.Edge == 0 ? ActualHeight - p.Y : win.Edge == 3 ? p.Y : win.Edge == 1 ? p.X : ActualWidth - p.X; dragOut = v > Base * 2.4 + EdgeGap || v < -40; ghost.Out(dragOut && pressed.Pinned); if (dragOut) return;
-            double u = win.Vert ? p.Y : p.X; int at = 0; var others = pinned.Where(i => i != pressed).ToList(); foreach (var i in others) if (u > i.Pos + i.Size / 2) at++;
-            if (pinned.IndexOf(pressed) != at) { pressed.Pinned = true; pinned.Remove(pressed); pinned.Insert(Math.Min(at, pinned.Count), pressed); Items.Remove(pressed); Rebuild(false); }
+            double v = Away(p), u = win.Vert ? p.Y : p.X; bool was = dragOut; dragOut = v > Math.Min(Base * 2.4 + EdgeGap, win.Thick - Base * 0.7) || v < -40; dragU = u - grab; dragV = v; ghost.Out(dragOut, pressed.Pinned); if (dragOut) return; if (was) pressed.Held = 1;
+            int at = 0; var others = pinned.Where(i => i != pressed).ToList(); foreach (var i in others) if (dragU > i.Pos + i.Size / 2) at++;
+            if (pressed.Kind != Kind.Trash && others.Count > 0 && others[others.Count - 1].Kind == Kind.Trash) at = Math.Min(at, others.Count - 1); // the trash stays at the end
+            if (pinned.IndexOf(pressed) == at) return; Arrange2(); var old = Items.ToDictionary(i => i, i => i.Pos + i.OffU); pressed.Pinned = true; pinned.Remove(pressed); pinned.Insert(Math.Min(at, pinned.Count), pressed); Items.Remove(pressed); Rebuild(false);
+            Arrange2(); double was2; foreach (var i in Items) if (i != pressed && old.TryGetValue(i, out was2)) i.OffU = was2 - i.Pos; InHand();
         }
-        void EndDrag(DockItem it) { Dragging = false; it.Ghost = false; if (ghost != null) ghost.Close(); ghost = null; if (dragOut && it.Pinned) { if (it.Kind != Kind.Trash) { Themes.Play("deletefile"); Unpin(it); } } else if (it.Kind != Kind.MinWin && pinned.Contains(it)) Save(); dragOut = false; Over = false; Rebuild(false); }
+        /// debug.drag=place,distance,height in quiet mode: carries one icon without the mouse, for pictures of the movement.
+        void TestDrag() { var q = Cfg.S("debug.drag").Split(',').Select(x => double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray(); if (q.Length < 3) return; if (!Dragging) { pressed = pinned[(int)q[0]]; double c = pressed.Pos + pressed.Size / 2; downAt = win.Vert ? new Point(ActualWidth - 30, c) : new Point(c, ActualHeight - 30); BeginDrag(); tdAt = clock; } double k = Math.Min(1, (clock - tdAt) / 0.8), du = q[1] * k; var p = win.Vert ? new Point(ActualWidth - 30, downAt.Y + du) : new Point(downAt.X + du, ActualHeight - 30 - q[2] * k); mouse = win.Vert ? p.Y : p.X; Over = true; Drag(p); if (q.Length > 3 && clock - tdAt > q[3]) { Cfg.Set("debug.drag", "", false); var it = pressed; pressed = null; EndDrag(it); } }
+        double tdAt;
+        void EndDrag(DockItem it) { Dragging = false; it.Ghost = false; if (dragOut) it.OffU = it.OffV = it.Held = 0; if (ghost != null) ghost.Close(); ghost = null; if (dragOut && it.Pinned) { if (it.Kind != Kind.Trash) { Themes.Play("deletefile"); Unpin(it); } } else if (it.Kind != Kind.MinWin && pinned.Contains(it)) Save(); dragOut = false; Over = false; Rebuild(false); }
 
         // ---- files dropped from Explorer
         protected override void OnDragOver(DragEventArgs e)
@@ -415,7 +483,7 @@ namespace DockFinder
 
         // ---- minimise / restore animation
         void OnMin(AppWin w) { if (!Cfg.B("minimize.enabled", true) || Cfg.List("minimize.blacklist").Contains(w.Exe)) return; if (!Cfg.B("minimize.mintoico", true) && !Items.Any(i => i.Kind == Kind.MinWin && i.Wins[0].H == w.H)) { w.Min = true; Rebuild(false); foreach (var i in Items.Where(i => i.Kind == Kind.MinWin)) if (i.Wins[0].H == w.H) i.Grow = 0.3; Arrange2(); } Genie.Play(w.H, w.Last, () => TargetFor(w), win.Edge, false, Wake); }
-        public void Restore(AppWin w) { if (Cfg.B("minimize.enabled", true) && N.IsIconic(w.H) && w.Last.W > 50 && !Cfg.List("minimize.blacklist").Contains(w.Exe)) { foreach (var i in Items) if (i.Thumb != null && i.Wins.Count > 0 && i.Wins[0].H == w.H) { i.Thumb.Dispose(); i.Thumb = null; } var t = TargetFor(w); Genie.Play(w.H, w.Last, () => t, win.Edge, true, () => Tracker.Activate(w.H)); } else Tracker.Activate(w.H); }
+        public void Restore(AppWin w) { if (Tracker.Ours(w.H)) { Tracker.Activate(w.H); return; } if (Cfg.B("minimize.enabled", true) && N.IsIconic(w.H) && w.Last.W > 50 && !Cfg.List("minimize.blacklist").Contains(w.Exe)) { foreach (var i in Items) if (i.Thumb != null && i.Wins.Count > 0 && i.Wins[0].H == w.H) { i.Thumb.Dispose(); i.Thumb = null; } var t = TargetFor(w); Genie.Play(w.H, w.Last, () => t, win.Edge, true, () => Tracker.Activate(w.H)); } else Tracker.Activate(w.H); }
     }
 
     /// The icon under the cursor while it is dragged.
@@ -425,11 +493,11 @@ namespace DockFinder
         public Ghost(ImageSource s, double sz)
         {
             size = sz; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent; ShowInTaskbar = false; ShowActivated = false; Topmost = true; IsHitTestVisible = false; SizeToContent = SizeToContent.WidthAndHeight; Left = Top = -9000;
-            img = new System.Windows.Controls.Image { Source = s, Width = sz, Height = sz, Opacity = 0.9 }; tag = new System.Windows.Controls.Border { Child = UI.Text(Lang.T("Remove"), 12), Background = Look.Br(Look.A(0.93, Look.Tint)), CornerRadius = new CornerRadius(6), Padding = new Thickness(9, 3, 9, 4), Visibility = Visibility.Hidden, HorizontalAlignment = HorizontalAlignment.Center }; Content = UI.Col(tag, img);
+            img = new System.Windows.Controls.Image { Source = s, Width = sz, Height = sz, Opacity = 0.9 }; tag = new System.Windows.Controls.Border { Child = UI.Text(Lang.T("Remove"), 12), Background = Look.Br(Look.A(0.93, Look.Tint)), CornerRadius = new CornerRadius(6), Padding = new Thickness(9, 3, 9, 4), Margin = new Thickness(0, 0, 0, 4), Visibility = Visibility.Hidden, HorizontalAlignment = HorizontalAlignment.Center }; Content = UI.Col(tag, img);
         }
-        protected override void OnSourceInitialized(EventArgs e) { base.OnSourceInitialized(e); h = new WindowInteropHelper(this).Handle; N.AddEx(h, N.WS_EX_TOOLWINDOW | N.WS_EX_NOACTIVATE | N.WS_EX_TRANSPARENT); Follow(); }
-        public void Follow() { var c = N.Cursor(); RECT r; N.GetWindowRect(h, out r); N.SetWindowPos(h, N.TOPMOST, c.X - r.W / 2, c.Y - (int)(r.H * 0.65), 0, 0, N.SWP_NOSIZE | N.SWP_NOACTIVATE); }
-        public void Out(bool o) { tag.Visibility = o ? Visibility.Visible : Visibility.Hidden; }
+        protected override void OnSourceInitialized(EventArgs e) { base.OnSourceInitialized(e); h = new WindowInteropHelper(this).Handle; N.AddEx(h, N.WS_EX_TOOLWINDOW | N.WS_EX_NOACTIVATE | N.WS_EX_TRANSPARENT); }
+        void Follow() { var c = N.Cursor(); RECT r; N.GetWindowRect(h, out r); N.SetWindowPos(h, N.TOPMOST, c.X - r.W / 2, c.Y - (int)(r.H * 0.65), 0, 0, N.SWP_NOSIZE | N.SWP_NOACTIVATE); }
+        bool shown; public void Out(bool o, bool say) { if (o) { tag.Visibility = say ? Visibility.Visible : Visibility.Hidden; Follow(); } else if (shown) N.SetWindowPos(h, IntPtr.Zero, -9000, -9000, 0, 0, N.SWP_NOSIZE | N.SWP_NOZORDER | N.SWP_NOACTIVATE); shown = o; }
     }
 
     /// A picture skin for the Dock bar (themes\<name>\dockskin), cut in nine.

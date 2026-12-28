@@ -105,6 +105,7 @@ namespace DockFinder
     /// Hover previews of an app's windows.
     public class Preview : Popup
     {
+        protected override bool Eases { get { return false; } }
         static Preview cur; static DispatcherTimer bye; public static bool IsOpen { get { return cur != null; } }
         readonly List<Thumb> thumbs = new List<Thumb>(); readonly List<KeyValuePair<Border, AppWin>> cells = new List<KeyValuePair<Border, AppWin>>(); DispatcherTimer peekT; Glass peek; Thumb peekThumb;
         public static void ShowFor(DockItem it, RECT r, int edge)

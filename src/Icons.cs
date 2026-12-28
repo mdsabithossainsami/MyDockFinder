@@ -84,13 +84,15 @@ namespace DockFinder
         /// Icon of an app or file as the Dock shows it.
         public static ImageSource App(string path, bool? mask = null)
         {
-            bool m = mask ?? Cfg.B("normal.iconmask", true); var k = (m ? "m|" : "r|") + path; ImageSource r;
+            bool m = mask ?? Cfg.B("normal.iconmask", true); var k = (m ? "m|" + Pack.Key : "r|") + path; ImageSource r;
             if (cache.TryGetValue(k, out r)) return r;
-            var s = Shell(path) ?? (BitmapSource)Art.Get("app");
-            r = m && !Directory.Exists(path) ? Plate(Trim(s)) : s; cache[k] = r; return r;
+            var own = Shell(path); var s = own ?? (BitmapSource)Art.Get("app");
+            r = m && !Directory.Exists(path) ? Plate(Trim(s)) : s; if (own != null || !System.IO.File.Exists(path)) cache[k] = r; /* Windows was only busy: ask again next time */ return r;
         }
-        public static bool Ready(string path) { return cache.ContainsKey((Cfg.B("normal.iconmask", true) ? "m|" : "r|") + path); }
+        public static bool Ready(string path) { return cache.ContainsKey((Cfg.B("normal.iconmask", true) ? "m|" + Pack.Key : "r|") + path); }
         public static ImageSource Raw(string path) { return App(path, false); }
+        /// A picture from a file, drawn like the icon of a program.
+        public static ImageSource Tiled(string file) { var s = File(file) as BitmapSource; return s == null || !Cfg.B("normal.iconmask", true) ? s : Plate(Trim(s)); }
 
         /// The shell returns small icons centred in a 256px canvas; crop them back.
         static BitmapSource Trim(BitmapSource s)
@@ -109,24 +111,17 @@ namespace DockFinder
             if (r < l) { box = new Int32Rect(0, 0, 0, 0); cover = 0; return; }
             box = new Int32Rect(l, t, r - l + 1, b - t + 1); cover = n / (double)(box.Width * box.Height);
         }
-        public static Geometry Squircle(Rect r) { return new RectangleGeometry(r, r.Width * 0.225, r.Height * 0.225); }
+        public static Geometry Squircle(Rect r) { return Pack.Outline(r); }
         /// Icons that already fill a square are clipped to it; the rest sit on a white tile.
         static ImageSource Plate(BitmapSource s)
         {
             Int32Rect box; double cover; Measure(s, out box, out cover);
             bool full = cover > 0.86 && Math.Abs(box.Width - box.Height) < box.Width * 0.06;
-            return Render(dc =>
-            {
-                var r = new Rect(20, 18, 216, 216); Shadow(dc, r);
-                dc.PushClip(Squircle(r));
-                if (!full) { dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(255, 255, 255), Color.FromRgb(232, 232, 237), 90), null, r); dc.DrawImage(s, new Rect(54, 52, 148, 148)); }
-                else dc.DrawImage(s, new Rect(r.X - 3, r.Y - 3, r.Width + 6, r.Height + 6));
-                dc.Pop();
-            });
+            return Pack.Done(Render(dc => Pack.App(dc, new Rect(20, 18, 216, 216), s, full)));
         }
         public static void Shadow(DrawingContext dc, Rect r)
         {
-            for (int i = 6; i > 0; i--) { var q = r; q.Inflate(i, i); q.Offset(0, 4); dc.DrawRoundedRectangle(Look.Br(Color.FromArgb(9, 0, 0, 0)), null, q, q.Width * 0.225, q.Width * 0.225); }
+            for (int i = 6; i > 0; i--) { var q = r; q.Inflate(i, i); q.Offset(0, 4); dc.DrawGeometry(Look.Br(Color.FromArgb(9, 0, 0, 0)), null, Pack.Outline(q)); }
         }
         public static ImageSource Render(Action<DrawingContext> draw, int size = 256)
         {
@@ -136,7 +131,7 @@ namespace DockFinder
         /// Themed picture if the chosen theme has one, otherwise our own drawing.
         public static ImageSource Sys(string themeName, string art)
         {
-            var f = Themes.Icon(themeName); var k = "s|" + themeName + "|" + art + "|" + f + Look.Dark; ImageSource r; if (cache.TryGetValue(k, out r)) return r;
+            var f = Themes.Icon(themeName); var k = "s|" + themeName + "|" + art + "|" + f + Look.Dark + Pack.Key; ImageSource r; if (cache.TryGetValue(k, out r)) return r;
             r = (f != null ? File(f) : null) ?? Art.Get(art); cache[k] = r; return r;
         }
         public static void SavePng(ImageSource s, string file)
@@ -153,7 +148,13 @@ namespace DockFinder
         static Color C(uint v) { return Color.FromRgb((byte)(v >> 16), (byte)(v >> 8), (byte)v); }
         static LinearGradientBrush G(uint a, uint b, double ang = 90) { return new LinearGradientBrush(C(a), C(b), ang); }
         static Pen Pn(Brush b, double w) { return new Pen(b, w) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }; }
-        static void Tile(DrawingContext dc, Brush b) { Icons.Shadow(dc, P); dc.DrawGeometry(b, null, Icons.Squircle(P)); dc.DrawGeometry(null, new Pen(Look.Br(Color.FromArgb(50, 255, 255, 255)), 2), Icons.Squircle(new Rect(21, 19, 214, 214))); }
+        [ThreadStatic] static Brush tile; [ThreadStatic] static bool apart;
+        /// While a picture is taken apart the tile is only remembered; the icon pack draws it.
+        static void Tile(DrawingContext dc, Brush b) { if (apart) tile = b; else Pack.Tile(dc, P, b); }
+        /// Signs in one colour, which an icon pack may paint anew.
+        static readonly HashSet<string> plain = new HashSet<string> { "control", "settings", "startmenu", "vdesk", "network", "tray", "battery", "url", "run", "app", "together" };
+        /// The drawings to choose from for the file manager.
+        public static readonly string[] Explorers = { "", "explorer2", "explorer3", "explorer4", "explorer5", "explorer6", "explorer7", "windows" }, ExplorerNames = { "Smile", "Smile, purple", "Smile, dark", "Blue folder", "Yellow folder", "Drawers", "Compass", "Windows' own icon" };
         public static void Txt(DrawingContext dc, string s, double size, Brush b, double cx, double cy, FontWeight w, FontFamily f = null)
         {
             var t = new FormattedText(s, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(f ?? new FontFamily("Segoe UI, Nirmala UI"), FontStyles.Normal, w, FontStretches.Normal), size, b, 1);
@@ -161,9 +162,20 @@ namespace DockFinder
         }
         static void Glyph(DrawingContext dc, int g, double size, Brush b, double cx = 128, double cy = 126) { Txt(dc, char.ConvertFromUtf32(g), size, b, cx, cy, FontWeights.Normal, Look.Glyphs); }
 
-        public static ImageSource Get(string n)
+        /// layer: 0 the whole picture, 1 its tile, 2 what is on the tile
+        public static ImageSource Get(string n, int layer = 0)
         {
-            ImageSource r; if (cache.TryGetValue(n, out r)) return r; r = Icons.Render(dc => Draw(dc, n)); cache[n] = r; return r;
+            var k = Pack.Key + layer + n; ImageSource r; if (cache.TryGetValue(k, out r)) return r; if (n == "dockfinder" || n == "weather") return cache[k] = Icons.Render(dc => Pack.As("", () => { Draw(dc, n); return 0; }));
+            var g = new DrawingGroup(); tile = null; apart = true; try { using (var dc = g.Open()) Draw(dc, n); } finally { apart = false; } var t = tile; return cache[k] = Pack.Done(Icons.Render(dc => Pack.Compose(dc, P, t, g, plain.Contains(n), layer)));
+        }
+        static void Smile(DrawingContext dc, uint a, uint b, uint c, uint d, uint line)
+        {
+            Tile(dc, G(a, b)); dc.PushClip(Icons.Squircle(P)); dc.DrawGeometry(G(c, d), null, Geometry.Parse("M138,18 H236 V234 H150 C146,206 144,186 144,164 H112 C114,108 122,62 138,18 Z")); dc.Pop();
+            var ink = Look.Br(C(line)); dc.DrawLine(Pn(ink, 12), new Point(82, 84), new Point(82, 106)); dc.DrawLine(Pn(ink, 12), new Point(176, 84), new Point(176, 106)); dc.DrawGeometry(null, Pn(ink, 10), Geometry.Parse("M62,160 C94,204 164,204 196,160"));
+        }
+        static void Folder2(DrawingContext dc, uint a, uint b, uint c, uint d)
+        {
+            Tile(dc, G(0xFDFDFF, 0xE4E8F0)); dc.DrawRoundedRectangle(G(a, b), null, new Rect(58, 78, 70, 40), 10, 10); dc.DrawRoundedRectangle(G(a, b), null, new Rect(58, 90, 140, 88), 11, 11); dc.DrawRoundedRectangle(Brushes.White, null, new Rect(70, 98, 116, 40), 5, 5); dc.DrawRoundedRectangle(G(c, d), null, new Rect(58, 110, 140, 72), 11, 11); dc.DrawRoundedRectangle(Look.Br(Color.FromArgb(90, 255, 255, 255)), null, new Rect(66, 114, 124, 3), 1.5, 1.5);
         }
         static void Draw(DrawingContext dc, string n)
         {
@@ -171,10 +183,17 @@ namespace DockFinder
             switch (n)
             {
                 case "explorer": // two-tone smiling window
-                    Tile(dc, G(0x7CC8FF, 0x1E7BF2)); dc.PushClip(Icons.Squircle(P));
-                    dc.DrawGeometry(G(0xF4F9FF, 0xC9DEF8), null, Geometry.Parse("M138,18 H236 V234 H150 C146,206 144,186 144,164 H112 C114,108 122,62 138,18 Z")); dc.Pop();
-                    var ink = Look.Br(C(0x123A6B)); dc.DrawLine(Pn(ink, 12), new Point(82, 84), new Point(82, 106)); dc.DrawLine(Pn(ink, 12), new Point(176, 84), new Point(176, 106));
-                    dc.DrawGeometry(null, Pn(ink, 10), Geometry.Parse("M62,160 C94,204 164,204 196,160")); break;
+                    if (Pack.DarkTile) Smile(dc, 0x7CC8FF, 0x1E7BF2, 0x2A4F86, 0x15305C, 0xEAF4FF); else Smile(dc, 0x7CC8FF, 0x1E7BF2, 0xF4F9FF, 0xC9DEF8, 0x123A6B); break;
+                case "explorer2": Smile(dc, 0xD59BFF, 0x7A3CF0, 0xFBF5FF, 0xE2CFFA, 0x3E1670); break;
+                case "explorer3": Smile(dc, 0x4A4A52, 0x1B1B20, 0x8E8E98, 0x5E5E68, 0xFFFFFF); break;
+                case "explorer4": Folder2(dc, 0x4AA8F0, 0x2C86DA, 0x86CDFF, 0x3F9DEE); break;
+                case "explorer5": Folder2(dc, 0xF2B632, 0xDB9716, 0xFFDD7A, 0xF7BC35); break;
+                case "explorer6": // two drawers
+                    Tile(dc, G(0xFFB36B, 0xE5702A)); for (int i = 0; i < 2; i++) { var q = new Rect(60, 62 + i * 68, 136, 58); dc.DrawRoundedRectangle(G(0xFFFFFF, 0xF1E3D6), null, q, 10, 10); dc.DrawRoundedRectangle(Look.Br(C(0xC75A1C)), null, new Rect(106, q.Y + 24, 44, 10), 5, 5); } break;
+                case "explorer7": // compass
+                    Tile(dc, G(0x35D6C0, 0x0B8A9C)); dc.DrawEllipse(w, null, new Point(128, 126), 78, 78); for (int i = 0; i < 12; i++) { dc.PushTransform(new RotateTransform(i * 30, 128, 126)); dc.DrawLine(new Pen(Look.Br(C(0x9FB4BC)), i % 3 == 0 ? 5 : 2.5), new Point(128, 56), new Point(128, i % 3 == 0 ? 68 : 63)); dc.Pop(); }
+                    dc.PushTransform(new RotateTransform(40, 128, 126)); dc.DrawGeometry(Look.Br(C(0xFF4B3E)), null, Geometry.Parse("M128,70 L142,126 H114 Z")); dc.DrawGeometry(Look.Br(C(0x35505C)), null, Geometry.Parse("M128,182 L114,126 H142 Z")); dc.Pop(); dc.DrawEllipse(w, null, new Point(128, 126), 6, 6); break;
+                case "together": Tile(dc, G(0xFF8A5C, 0xE03E7B)); for (int i = 0; i < 3; i++) dc.DrawRoundedRectangle(Look.Br(Color.FromArgb((byte)(130 + i * 62), 255, 255, 255)), null, new Rect(58 + i * 24, 56 + i * 24, 92, 92), 18, 18); break;
                 case "launchpad":
                     Tile(dc, G(0xE9ECF2, 0xB9BFCB)); uint[] cs = { 0xFF5F57, 0xFFBD2E, 0x28C840, 0x0A7AFF, 0xAF52DE, 0xFF2D55, 0x5AC8FA, 0xFF9500, 0x34C759 };
                     for (int i = 0; i < 9; i++) { var q = new Rect(56 + (i % 3) * 52, 54 + (i / 3) * 52, 40, 40); dc.DrawRoundedRectangle(Look.Br(C(cs[i])), null, q, 10, 10); } break;
@@ -233,16 +252,17 @@ namespace DockFinder
             if (kind == "storm") dc.DrawGeometry(G(0xFFE259, 0xFFA726), null, Geometry.Parse("M136,150 L108,190 H128 L118,222 L156,176 H134 Z"));
         }
 
+        static ImageSource Done(Action<DrawingContext> d, bool pack) { var s = Icons.Render(d); return pack ? Pack.Done(s) : s; }
         public static ImageSource Calendar(DateTime t)
         {
             var f = Cfg.S("calendar.pic"); if (f == "" || !System.IO.File.Exists(f)) f = Themes.Icon("Calendar"); var bg = f == null ? null : Icons.File(f);
-            return Icons.Render(dc =>
+            return Done(dc =>
             {
                 if (bg != null) dc.DrawImage(bg, new Rect(0, 0, 256, 256)); else { Tile(dc, G(0xFFFFFF, 0xF0F0F3)); }
                 Func<string, FontFamily> F = k => Cfg.S(k) == "" ? null : new FontFamily(Cfg.S(k)); int al = Cfg.I("calendar.align"); Action<string, string, double, Color, double, FontWeight> W = (k, s, z, c, y, fw) => { double cx = 128 + Cfg.D("calendar." + k + "x"), cy = y + Cfg.D("calendar." + k + "y"); if (al != 0) { var m = new FormattedText(s, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(F("calendar." + k + "font") ?? new FontFamily("Segoe UI, Nirmala UI"), FontStyles.Normal, fw, FontStretches.Normal), z, Brushes.Black, 1); cx = (al == 1 ? 46 + m.Width / 2 : 210 - m.Width / 2) + Cfg.D("calendar." + k + "x"); } Txt(dc, s, z, Look.Br(Look.Pick("calendar." + k + "color", c)), cx, cy, fw, F("calendar." + k + "font")); };
                 dc.PushTransform(new RotateTransform(Cfg.D("calendar.rotate"), 128, 126)); string mf = Cfg.S("calendar.monthfmt", "MMM"); if (mf != "-") W("month", t.ToString(mf, Culture).ToUpper(), 38 * Cfg.D("calendar.monthsize", 100) / 100, C(0xFF3B30), 66, FontWeights.SemiBold);
-                W("day", t.Day.ToString(), 128 * Cfg.D("calendar.daysize", 100) / 100, C(0x222226), 148, FontWeights.Light); dc.Pop();
-            });
+                W("day", t.Day.ToString(), 128 * Cfg.D("calendar.daysize", 100) / 100, Pack.DarkTile || Pack.Id == "glass" ? Colors.White : C(0x222226), 148, FontWeights.Light); dc.Pop();
+            }, true);
         }
         public static CultureInfo Culture { get { return Cfg.S("normal.language", "English") == "Bangla" ? CultureInfo.GetCultureInfo("bn-BD") : Cfg.S("normal.language", "English") == "English" ? CultureInfo.GetCultureInfo("en-US") : CultureInfo.CurrentCulture; } }
 
@@ -253,7 +273,11 @@ namespace DockFinder
             double s = t.Second, m = t.Minute + s / 60, h = t.Hour % 12 + m / 60; var c = new Point(128, 128);
             if (Cfg.S("themes.timeskin", "default") == "digital")
             {
-                Icons.Shadow(dc, P); dc.DrawGeometry(Look.Br(Look.Pick("clock.digibg", C(0x1C1C1E))), null, Icons.Squircle(P)); string fm = Cfg.S("clock.digifmt", "HH:mm"), tx; try { tx = t.ToString(fm, Culture); } catch { tx = t.ToString("HH:mm"); } var ls = tx.Split('|'); double z = Cfg.D("clock.digisize", 100) / 100 * (ls.Length > 1 ? 74 : tx.Length > 5 ? 48 : 70);
+                Icons.Shadow(dc, P); dc.DrawGeometry(Look.Br(Look.Pick("clock.digibg", C(0x1C1C1E))), null, Icons.Squircle(P)); string fm = Cfg.S("clock.digifmt", "HH:mm"), tx; bool sec = Cfg.B("clock.seconds", true), hrs = fm.IndexOfAny(new[] { 'h', 'H' }) >= 0, split = fm.Contains("|"); fm = Clk.Fix(fm); if (split && fm.EndsWith("tt") && !Cfg.S("clock.digifmt").Contains("tt")) fm = fm.Replace(" tt", "");
+                // hours and minutes large, seconds and AM/PM small below them
+                string small = null; if (hrs && !split && fm.IndexOfAny(new[] { 'd', 'M', 'y' }) < 0) { bool tt = fm.Contains("tt"), had = fm.Contains("s"); fm = fm.Replace(":ss", "").Replace(":s", "").Replace("tt", "").Trim(); small = ((sec || had ? "ss" : "") + (tt ? " tt" : "")).Trim(); if (small == "") small = null; }
+                try { tx = t.ToString(fm, Culture); if (small != null) small = t.ToString(small == "tt" ? "tt" : small, Culture); } catch { tx = t.ToString("HH:mm"); } var ls = tx.Split('|'); double z = Cfg.D("clock.digisize", 100) / 100 * (ls.Length > 1 ? 74 : tx.Length > 5 ? 48 : 70);
+                if (small != null) { var ff = Cfg.S("clock.digifont") == "" ? null : new FontFamily(Cfg.S("clock.digifont")); var dcc = Look.Pick("clock.digicolor", Colors.White); Txt(dc, tx, z, Look.Br(dcc), 128, 104, FontWeights.SemiBold, ff); Txt(dc, small, z * 0.58, Look.Br(sec ? Look.Pick("clock.second", C(0xFF9500)) : dcc), 128, 104 + z * 0.94, FontWeights.SemiBold, ff); dc.Pop(); dc.Pop(); return; }
                 for (int i = 0; i < ls.Length; i++) Txt(dc, ls[i], z, Look.Br(Look.Pick("clock.digicolor", Colors.White)), 128, 126 + (i - (ls.Length - 1) / 2.0) * z * 1.12, FontWeights.SemiBold, Cfg.S("clock.digifont") == "" ? null : new FontFamily(Cfg.S("clock.digifont"))); dc.Pop(); dc.Pop(); return;
             }
             var dir = Themes.FileOf("themes.timeskin", "clock", "bg.png");

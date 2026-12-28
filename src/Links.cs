@@ -22,7 +22,7 @@ namespace DockFinder
     // ------------------------------------------------------------------ temperature of the drives
     public static class Drives
     {
-        public class Drive { public int No, Temp, Bus, Left = -1; public string Name, Letters = ""; public readonly List<double> Past = new List<double>(); internal int Slow; }
+        public class Drive { public int No, Temp, Bus, Left = -1; public long Ever; /* today, and right now per second */ public DayCount Day; public double NowIn, NowOut; public double[] PastIn = new double[0], PastOut = new double[0]; internal long wasIn, wasOut; internal DateTime at; public string Name, Letters = ""; public readonly List<double> Past = new List<double>(); internal int Slow; }
         public static List<Drive> All = new List<Drive>(); public static event Action Changed;
         static readonly Dictionary<int, Drive> known = new Dictionary<int, Drive>(); static bool busy; static int skip, scan; static DateTime warned; public static int Watchers;
 
@@ -46,13 +46,23 @@ namespace DockFinder
             var r = Ask(h, Query, Prop(52), 256); if (r != null && r.Length >= 28 && BitConverter.ToUInt16(r, 12) > 0) { int t = BitConverter.ToInt16(r, 26); if (t > 0 && t < 120) return t; }
             try { var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Satas Helper", "data"); var ran = Path.Combine(d, "ran.txt"); var f = Path.Combine(d, "disk" + no + ".json"); if (File.Exists(f) && (DateTime.Now - File.GetLastWriteTime(ran)).TotalMinutes < 15) { var m = Regex.Match(File.ReadAllText(f), "\"temperature\"\\s*:\\s*\\{\\s*\"current\"\\s*:\\s*(\\d+)"); if (m.Success) return int.Parse(m.Groups[1].Value); } } catch { } return 0;
         }
+        /// Windows' own counters of the drive: bytes read and written since the start of the PC. Nothing on the drive is touched.
+        static void Flow(IntPtr h, Drive d)
+        {
+            var r = Ask(h, 0x70020, new byte[0], 128); if (r == null || r.Length < 16) return; Flow(d, BitConverter.ToInt64(r, 0), BitConverter.ToInt64(r, 8), DateTime.Now);
+        }
+        static double[] Push(double[] a, double v) { return a.Skip(Math.Max(0, a.Length - 89)).Concat(new[] { v }).ToArray(); }
+        public static void Flow(Drive d, long i, long o, DateTime now)
+        {
+            if (d.Day == null) d.Day = Cfg.B("debug.demo") ? new DayCount() : Usage.Of(d.Name + " " + d.No); d.Day.Take(now, Usage.Boot, i, o); double dt = (now - d.at).TotalSeconds; if (d.at != DateTime.MinValue && dt > 0.2 && dt < 70) { d.NowIn = Math.Max(0, (i - d.wasIn) / dt); d.NowOut = Math.Max(0, (o - d.wasOut) / dt); d.PastIn = Push(d.PastIn, d.NowIn); d.PastOut = Push(d.PastOut, d.NowOut); } d.at = now; d.wasIn = i; d.wasOut = o;
+        }
         static void Letters()
         {
             foreach (var d in known.Values) d.Letters = "";
             for (char c = 'C'; c <= 'Z'; c++) { var h = Open("\\\\.\\" + c + ":"); if (h == new IntPtr(-1)) continue; try { var r = Ask(h, 0x560000, new byte[0], 256); if (r == null || r.Length < 32) continue; Drive d; if (known.TryGetValue(BitConverter.ToInt32(r, 8), out d)) d.Letters += (d.Letters == "" ? "" : " ") + c + ":"; } finally { CloseHandle(h); } }
         }
         /// debug.demo=1: made-up numbers for pictures, so that nothing of a real PC is shown.
-        static void Example() { Drive d; if (!known.TryGetValue(0, out d)) { known[0] = d = new Drive { No = 0, Name = "Example SSD 1TB", Letters = "C: D:", Left = 98 }; for (int i = 0; i < 89; i++) d.Past.Add(41 + 3 * Math.Sin(i / 9.0) + Math.Sin(i / 2.7)); } int n = Environment.TickCount / 1000; d.Temp = (int)Math.Round(42 + 3 * Math.Sin(n / 9.0) + Math.Sin(n / 2.7)); d.Past.Add(d.Temp); if (d.Past.Count > 90) d.Past.RemoveAt(0); }
+        static void Example() { Drive d; if (!known.TryGetValue(0, out d)) { known[0] = d = new Drive { No = 0, Name = "Example SSD 1TB", Letters = "C: D:", Left = 98 }; for (int i = 0; i < 89; i++) d.Past.Add(41 + 3 * Math.Sin(i / 9.0) + Math.Sin(i / 2.7)); } int n = Environment.TickCount / 1000; d.Temp = (int)Math.Round(42 + 3 * Math.Sin(n / 9.0) + Math.Sin(n / 2.7)); d.Past.Add(d.Temp); if (d.Past.Count > 90) d.Past.RemoveAt(0); d.Ever = 14200L << 30; double q = n; Flow(d, (long)((18.4 + n % 9000 * 0.004 + 0.02 * Math.Sin(q / 3)) * (1 << 30)), (long)((9.1 + n % 9000 * 0.002 + 0.01 * Math.Sin(q / 4)) * (1 << 30)), DateTime.Now); }
         static void Read()
         {
             if (Cfg.B("debug.demo")) { Example(); return; }
@@ -63,9 +73,9 @@ namespace DockFinder
                 try
                 {
                     if (d == null) { var r = Ask(h, Query, Prop(0), 1024); if (r == null || r.Length < 36) continue; known[n] = d = new Drive { No = n, Bus = BitConverter.ToInt32(r, 28), Name = (Str(r, 12) + " " + Str(r, 16)).Trim() }; }
-                    var p = d.Bus == 17 || d.Bus == 8 ? Health(h) : null; if (p != null && p.Length > 5) { int k = BitConverter.ToUInt16(p, 1); if (k > 200) d.Temp = k - 273; d.Left = Math.Max(0, 100 - p[5]); }
+                    var p = d.Bus == 17 || d.Bus == 8 ? Health(h) : null; if (p != null && p.Length > 5) { int k = BitConverter.ToUInt16(p, 1); if (k > 200) d.Temp = k - 273; d.Left = Math.Max(0, 100 - p[5]); if (p.Length >= 56) d.Ever = BitConverter.ToInt64(p, 48) * 512000; }
                     else if (d.Slow-- <= 0) { d.Slow = 10; d.Temp = Other(h, n); } // a resting hard disk is not asked all the time
-                    if (d.Temp > 0) { d.Past.Add(d.Temp); if (d.Past.Count > 90) d.Past.RemoveAt(0); }
+                    if (d.Temp > 0) lock (d.Past) { d.Past.Add(d.Temp); if (d.Past.Count > 90) d.Past.RemoveAt(0); } Flow(h, d);
                 }
                 finally { CloseHandle(h); }
             }
@@ -74,7 +84,7 @@ namespace DockFinder
         /// Once a second; works only while something shows the result.
         public static async void Tick()
         {
-            if (Watchers <= 0 && Cfg.I("finder.ssdtemp", Def) <= 0 || busy || ++skip < Math.Max(1, Cfg.I("finder.ssd_every", 2))) return; skip = 0; busy = true;
+            bool shown = Cfg.I("finder.ssdtemp", Def) > 0 || Cfg.I("findermonitor.DISKON") > 0; if (busy || ++skip < (Watchers > 0 ? 1 : shown ? Math.Max(1, Cfg.I("finder.ssd_every", 2)) : 60)) return; /* hidden: once a minute, only for the sums of the day */ skip = 0; busy = true;
             try { await Task.Run(() => Log.Try("drives", Read)); All = known.Values.OrderBy(d => d.No).ToList(); if (Changed != null) Changed(); Warn(); } finally { busy = false; }
         }
         /// Shown from the start where Satas is in use; otherwise it waits in the settings.
@@ -89,40 +99,29 @@ namespace DockFinder
 
         public static void Open(int x, int y, double ax, double ay, string key)
         {
-            var p = new Popup { Key = key }; var list = new StackPanel(); var graphs = new Dictionary<int, Curve>(); var temps = new Dictionary<int, TextBlock>(); string shape = null; Action fill = () =>
+            var p = new Popup { Key = key }; var list = new StackPanel(); var graphs = new Dictionary<int, Curve>(); var temps = new Dictionary<int, TextBlock>(); var flows = new Dictionary<int, Action>(); string shape = null; Color blue = Look.Dark ? Color.FromRgb(90, 172, 255) : Color.FromRgb(0, 112, 235), orange = Color.FromRgb(255, 149, 0); Action fill = () =>
             {
                 var s = string.Join("|", All.Select(d => d.No + d.Name + d.Letters + (d.Temp > 0))); if (s != shape)
                 {
-                    shape = s; list.Children.Clear(); graphs.Clear(); temps.Clear(); foreach (var d in All)
+                    shape = s; list.Children.Clear(); graphs.Clear(); temps.Clear(); flows.Clear(); foreach (var d in All)
                     {
-                        var t = temps[d.No] = UI.Text("", 20, null, FontWeights.SemiBold); var name = UI.Text(d.Name, 12, null, FontWeights.SemiBold); name.MaxWidth = 190; var sub = UI.Text(d.Letters + (d.Left >= 0 ? (d.Letters == "" ? "" : "  ·  ") + d.Left + "% " + Lang.T("life left") : ""), 11, Look.Fg2B); var g = graphs[d.No] = new Curve { Height = 34, Margin = new Thickness(0, 6, 0, 0) }; var c = UI.Col(UI.Split(UI.Col(name, sub), t), d.Temp > 0 ? g : null); list.Children.Add(UI.Card(c, 10).M(0, 0, 0, 7));
+                        var t = temps[d.No] = UI.Text("", 20, null, FontWeights.SemiBold); var name = UI.Text(d.Name, 12, null, FontWeights.SemiBold); name.MaxWidth = 190; name.HorizontalAlignment = HorizontalAlignment.Left; var sub = UI.Text(d.Letters + (d.Left >= 0 ? (d.Letters == "" ? "" : "  ·  ") + d.Left + "% " + Lang.T("life left") : ""), 11, Look.Fg2B); var g = graphs[d.No] = new Curve { Height = 34, Margin = new Thickness(0, 6, 0, 0) }; var day = new[] { UI.Text("", 15, null, FontWeights.SemiBold), UI.Text("", 15, null, FontWeights.SemiBold) }; var now = new[] { UI.Text("", 11, Look.Fg2B), UI.Text("", 11, Look.Fg2B) }; var cv = new[] { new Curve { Height = 22 }, new Curve { Height = 22 } }; var since = UI.Text("", 10.5, Look.Fg2B); since.TextWrapping = TextWrapping.Wrap; Func<int, string, Color, UIElement> Half = (i, n, col2) => UI.Col(UI.Text(Lang.T(n), 11, Look.Br(col2), FontWeights.SemiBold), day[i], now[i], cv[i].M(0, 4, 0, 0)).With(q => q.Width = 128);
+                        var c = UI.Col(UI.Split(UI.Col(name, sub), t), d.Temp > 0 ? g : null, UI.Line().M(0, 9, 0, 7), UI.Row(Half(0, "Read today", blue), ((FrameworkElement)Half(1, "Written today", orange)).M(14)), since.M(0, 5, 0, 0)); list.Children.Add(UI.Card(c, 10).M(0, 0, 0, 7)); var no = d.No;
+                        flows[no] = () => { var e = All.FirstOrDefault(q => q.No == no); if (e == null || e.Day == null) { day[0].Text = day[1].Text = "–"; return; } day[0].Text = Usage.Size(e.Day.In); day[1].Text = Usage.Size(e.Day.Out); now[0].Text = Lang.T("now") + " " + Sys.Rate(e.NowIn); now[1].Text = Lang.T("now") + " " + Sys.Rate(e.NowOut); cv[0].Set(e.PastIn, 0, 0, blue); cv[1].Set(e.PastOut, 0, 0, orange); since.Text = string.Join("  ·  ", new[] { e.Day.Since == "" ? null : string.Format(Lang.T("counted since {0}"), e.Day.Since), e.Ever > 0 ? string.Format(Lang.T("{0} written in its whole life"), Usage.Size(e.Ever)) : null }.Where(q => q != null)); since.Visibility = since.Text == "" ? Visibility.Collapsed : Visibility.Visible; };
                     }
                     if (All.Count == 0) list.Children.Add(UI.Text(Lang.T("Reading the drives…"), 12, Look.Fg2B).M(4, 4, 0, 8));
                 }
-                foreach (var d in All) { TextBlock t; if (!temps.TryGetValue(d.No, out t)) continue; t.Text = d.Temp > 0 ? Deg(d.Temp) : "–"; var c = Tone(d.Temp); t.Foreground = c == null ? Look.FgB : Look.Br(c.Value); graphs[d.No].Set(d.Past, 20, 90, c ?? Look.Accent); }
+                foreach (var d in All) { TextBlock t; if (!temps.TryGetValue(d.No, out t)) continue; t.Text = d.Temp > 0 ? Deg(d.Temp) : "–"; var c = Tone(d.Temp); t.Foreground = c == null ? Look.FgB : Look.Br(c.Value); lock (d.Past) graphs[d.No].Set(d.Past, 20, 90, c ?? Look.Accent); flows[d.No](); }
             };
-            fill(); Watchers++; Changed += fill; p.Closed += (s, e) => { Watchers--; Changed -= fill; }; var col = UI.Col(UI.Text(Lang.T("Drive temperature"), 13, null, FontWeights.SemiBold).M(2, 0, 0, 8), list, All.Any(d => d.Temp <= 0) ? UI.Text(Lang.T("A drive that shows “–” keeps its temperature to itself."), 11, Look.Fg2B).With(t => t.TextWrapping = TextWrapping.Wrap).M(2, 0, 0, 6) : null, UI.Line(), Satas.There ? UI.Hover(UI.Text(Lang.T("Open Satas") + "…", 13), () => { Popup.CloseAll(); Satas.Open(); }, 5, new Thickness(8, 5, 8, 5)) : null, UI.Hover(UI.Text(Lang.T("Options") + "…", 13), () => { Popup.CloseAll(); SettingsWindow.Open("SSD Temperature"); }, 5, new Thickness(8, 5, 8, 5))); col.Width = 280; col.Margin = new Thickness(10); p.Content = col; p.ShowAt(x, y, ax, ay);
+            fill(); Watchers++; Changed += fill; p.Closed += (s, e) => { Watchers--; Changed -= fill; }; var col = UI.Col(UI.Text(Lang.T("Drives"), 13, null, FontWeights.SemiBold).M(2, 0, 0, 8), list, All.Any(d => d.Temp <= 0) ? UI.Text(Lang.T("A drive that shows “–” keeps its temperature to itself."), 11, Look.Fg2B).With(t => t.TextWrapping = TextWrapping.Wrap).M(2, 0, 0, 6) : null, UI.Line(), UI.Hover(UI.Text(Lang.T(Satas.Word) + "…", 13), () => { Popup.CloseAll(); Satas.Open(); }, 5, new Thickness(8, 5, 8, 5)), UI.Hover(UI.Text(Lang.T("Options") + "…", 13), () => { Popup.CloseAll(); SettingsWindow.Open("SSD Temperature"); }, 5, new Thickness(8, 5, 8, 5))); col.Width = 290; col.Margin = new Thickness(10); p.Content = col; p.ShowAt(x, y, ax, ay);
         }
     }
-
-    /// Programs of the same maker that DockFinder can open. Found by what Windows itself lists as installed.
-    public class Friend
-    {
-        readonly string name, folder; bool? there; public Friend(string n, string f) { name = n; folder = f; }
-        public bool There { get { return there ?? (there = Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), folder))).Value; } }
-        public void Open()
-        {
-            foreach (var p in Process.GetProcessesByName(name)) try { var f = p.MainModule.FileName; Process.Start(new ProcessStartInfo(f) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(f) }); return; } catch { }
-            var a = AppList.All().FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)) ?? AppList.All(true).FirstOrDefault(x => x.Name.StartsWith(name, StringComparison.OrdinalIgnoreCase)); if (a != null) AppList.Launch(a); else Osd.Note(0xE946, name + ": " + Lang.T("not found on this PC"));
-        }
-    }
-    public static class Satas { static readonly Friend f = new Friend("Satas", "Satas"); public static bool There { get { return f.There; } } public static void Open() { f.Open(); } }
 
     // ------------------------------------------------------------------ the shield
     public static class Shield
     {
         public enum State { Unknown, Away, Old, Off, On } public class Sums { public long Requests, Ads, Trackers, Danger, Other, Blocked; }
-        static readonly Friend f = new Friend("Dhaal", "Dhaal"); public static bool There { get { return f.There; } } public static void Start() { f.Open(); } public static int Def { get { return There ? 15 : 0; } }
+        public static readonly Friend App = new Friend("Dhaal", "Dhaal blocks ads and trackers on the whole PC. Free.", @"^Dhaal-Setup[\w.\-]*\.exe$"); public static bool There { get { return App.There; } } public static void Start() { App.Open(); } public static string Do { get { return App.Installed || Now == State.On || Now == State.Off || Now == State.Old ? "Open Dhaal" : "Get Dhaal"; } } public static int Def { get { return There ? 15 : 0; } }
         public static State Now; public static Sums Today = new Sums(); public static long Ever, Fresh; static long first = -1, last = -1, demo; public static event Action Changed; static bool busy; static int skip; public static int Watchers; public static readonly List<double> Past = new List<double>();
         static int Port()
         {
@@ -156,13 +155,13 @@ namespace DockFinder
             }
         }
         public static string Tip { get { return "Dhaal: " + Lang.T(Word); } }
-        public static string Word { get { return Now == State.On ? "The shield is on" : Now == State.Off ? "The shield is off" : Now == State.Old ? "Update Dhaal to see its count here" : Now == State.Away ? "Dhaal is not running" : "Asking Dhaal…"; } }
+        public static string Word { get { return Now == State.On ? "The shield is on" : Now == State.Off ? "The shield is off" : Now == State.Old ? "Update Dhaal to see its count here" : Now == State.Away ? App.Installed ? "Dhaal is not running" : "Dhaal is not on this PC yet. Click to get it." : "Asking Dhaal…"; } }
 
         public static void Open(int x, int y, double ax, double ay, string key)
         {
             var p = new Popup { Key = key }; var word = UI.Text("", 11, Look.Fg2B); var big = UI.Text("", 30, null, FontWeights.Bold); var sub = UI.Text(Lang.T("blocked today"), 12, Look.Fg2B); var g = new Curve { Height = 34 }; var rows = new Dictionary<string, TextBlock>(); var box = new StackPanel(); foreach (var k in new[] { "Ads", "Trackers", "Dangerous", "Annoyances", "Requests checked", "Since the beginning" }) { var t = rows[k] = UI.Text("", 12, null, FontWeights.SemiBold); box.Children.Add(UI.Split(UI.Text(Lang.T(k), 12), t).M(2, 3, 2, 3)); }
             var pic = new ShieldView { Width = 26, Height = 30 }; Action fill = () => { word.Text = Lang.T(Word); bool ok = Now == State.On || Now == State.Off; Func<long, string> F = n => ok ? n.ToString("N0", CultureInfo.InvariantCulture) : "–"; big.Text = F(Today.Blocked); rows["Ads"].Text = F(Today.Ads); rows["Trackers"].Text = F(Today.Trackers); rows["Dangerous"].Text = F(Today.Danger); rows["Annoyances"].Text = F(Today.Other); rows["Requests checked"].Text = F(Today.Requests); rows["Since the beginning"].Text = F(Ever); g.Set(Past, 0, 0, Color.FromRgb(48, 209, 88)); pic.InvalidateVisual(); };
-            fill(); Watchers++; Changed += fill; p.Closed += (s, e) => { Watchers--; Changed -= fill; }; var col = UI.Col(UI.Row(pic, UI.Col(UI.Text("Dhaal", 13, null, FontWeights.SemiBold), word).M(9)).M(2, 0, 0, 8), UI.Card(UI.Col(big, sub, g.M(0, 6, 0, 0)), 10).M(0, 0, 0, 7), UI.Card(box, 8).M(0, 0, 0, 7), UI.Line(), UI.Hover(UI.Text(Lang.T("Open Dhaal") + "…", 13), () => { Popup.CloseAll(); Start(); }, 5, new Thickness(8, 5, 8, 5)), UI.Hover(UI.Text(Lang.T("Options") + "…", 13), () => { Popup.CloseAll(); SettingsWindow.Open("Ads Blocked"); }, 5, new Thickness(8, 5, 8, 5))); col.Width = 260; col.Margin = new Thickness(10); p.Content = col; p.ShowAt(x, y, ax, ay);
+            fill(); Watchers++; Changed += fill; p.Closed += (s, e) => { Watchers--; Changed -= fill; }; var col = UI.Col(UI.Row(pic, UI.Col(UI.Text("Dhaal", 13, null, FontWeights.SemiBold), word).M(9)).M(2, 0, 0, 8), UI.Card(UI.Col(big, sub, g.M(0, 6, 0, 0)), 10).M(0, 0, 0, 7), UI.Card(box, 8).M(0, 0, 0, 7), UI.Line(), UI.Hover(UI.Text(Lang.T(Do) + "…", 13, Do == "Get Dhaal" ? Look.AccentInk : null, Do == "Get Dhaal" ? FontWeights.SemiBold : FontWeights.Normal), () => { Popup.CloseAll(); Start(); }, 5, new Thickness(8, 5, 8, 5)), UI.Hover(UI.Text(Lang.T("Options") + "…", 13), () => { Popup.CloseAll(); SettingsWindow.Open("Ads Blocked"); }, 5, new Thickness(8, 5, 8, 5))); col.Width = 260; col.Margin = new Thickness(10); p.Content = col; p.ShowAt(x, y, ax, ay);
         }
     }
 

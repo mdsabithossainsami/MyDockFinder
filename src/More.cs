@@ -43,7 +43,7 @@ namespace DockFinder
         static bool busy;
         public static async void Tick()
         {
-            if (!On || busy || ++n % 2 != 0) return; busy = true; try { var r = await Task.Run(() => { List<string> a = null, b = null; Log.Try("in use", () => { a = Read("microphone"); b = Read("webcam"); }); return new[] { a ?? new List<string>(), b ?? new List<string>() }; }); Mic = r[0]; Cam = r[1]; var k = string.Join("|", Mic) + "#" + string.Join("|", Cam); if (k != last) { last = k; if (Changed != null) Changed(); } } finally { busy = false; }
+            if (!On && BarItem.Of("fin.mic").Pos <= 0 || busy || ++n % 2 != 0) return; busy = true; try { var r = await Task.Run(() => { List<string> a = null, b = null; Log.Try("in use", () => { a = Read("microphone"); b = Read("webcam"); }); return new[] { a ?? new List<string>(), b ?? new List<string>() }; }); Mic = r[0]; Cam = r[1]; var k = string.Join("|", Mic) + "#" + string.Join("|", Cam); if (k != last) { last = k; if (Changed != null) Changed(); } } finally { busy = false; }
         }
         public static string Tip { get { var l = new List<string>(); if (Mic.Count > 0) l.Add(Lang.T("Microphone") + ": " + string.Join(", ", Mic)); if (Cam.Count > 0) l.Add(Lang.T("Camera") + ": " + string.Join(", ", Cam)); return string.Join("\n", l); } }
         public static void Open(int x, int y, string key)
@@ -147,13 +147,13 @@ namespace DockFinder
 
         public static DateTime At = DateTime.MinValue; static bool again, told;
         public static bool Waiting { get { return At > DateTime.Now; } }
-        public static void Later(int min, bool restart) { At = DateTime.Now.AddMinutes(min); again = restart; told = false; Osd.Note(0xE7E8, Lang.T(restart ? "Restarts at" : "Shuts down at") + " " + At.ToString("t", Art.Culture)); }
+        public static void Later(int min, bool restart) { At = DateTime.Now.AddMinutes(min); again = restart; told = false; Osd.Note(0xE7E8, Lang.T(restart ? "Restarts at" : "Shuts down at") + " " + Clk.T(At)); }
         public static void Cancel() { At = DateTime.MinValue; }
         /// Kept inside DockFinder instead of "shutdown /t", which would close programs by force and lose open work.
         public static void Tick() { if (At == DateTime.MinValue) return; var left = At - DateTime.Now; if (!told && left.TotalSeconds < 60) { told = true; Osd.Note(0xE7E8, Lang.T(again ? "The PC restarts in one minute." : "The PC shuts down in one minute.") + " " + Lang.T("You can cancel it in the menu at the left of the bar.")); } if (left.TotalSeconds > 0) return; At = DateTime.MinValue; if (!Popup.Quiet) Sys.Run("shutdown.exe", again ? "/r /t 0" : "/s /hybrid /t 0"); }
         public static MI Item()
         {
-            if (Waiting) return new MI(Lang.T(again ? "Cancel the restart" : "Cancel the shutdown"), Cancel) { Hint = At.ToString("t", Art.Culture) }; Func<int, bool, MI> M = (m, r) => new MI(m < 60 ? m + " " + Lang.T("minutes") : m / 60 + " " + Lang.T(m == 60 ? "hour" : "hours"), () => Later(m, r)); Action<bool> own = r => Ask.Prompt(Lang.T("After how many minutes?"), "45", s => { int v; if (int.TryParse(s, out v) && v > 0 && v < 1441) Later(v, r); });
+            if (Waiting) return new MI(Lang.T(again ? "Cancel the restart" : "Cancel the shutdown"), Cancel) { Hint = Clk.T(At) }; Func<int, bool, MI> M = (m, r) => new MI(m < 60 ? m + " " + Lang.T("minutes") : m / 60 + " " + Lang.T(m == 60 ? "hour" : "hours"), () => Later(m, r)); Action<bool> own = r => Ask.Prompt(Lang.T("After how many minutes?"), "45", s => { int v; if (int.TryParse(s, out v) && v > 0 && v < 1441) Later(v, r); });
             return new MI(Lang.T("Shut down later")) { Sub = () => new[] { 15, 30, 60, 120, 180 }.Select(m => M(m, false)).Concat(new[] { new MI(Lang.T("Custom") + "…", () => own(false)), MI.Line, new MI(Lang.T("Restart later")) { Sub = () => new[] { 15, 30, 60, 120 }.Select(m => M(m, true)).Concat(new[] { new MI(Lang.T("Custom") + "…", () => own(true)) }).ToList() } }).ToList() };
         }
     }
@@ -174,7 +174,7 @@ namespace DockFinder
     // ------------------------------------------------------------------ saved looks: colours, glass, icons, clock and calendar in one file
     public static class Looks
     {
-        static readonly string[] parts = { "themes", "calendar", "clock", "font" }, extra = { "normal.accentcolor", "normal.accentcustom", "normal.darkmode", "normal.blurvalue", "normal.defaultsize", "normal.maxsize", "normal.iconspace", "normal.dockicoeffect", "normal.iconmask", "finder.height", "finder.scale", "finder.darkmode", "finder.spacing" };
+        static readonly string[] parts = { "themes", "calendar", "clock", "font" }, extra = { "normal.accentcolor", "normal.accentcustom", "normal.darkmode", "normal.blurvalue", "normal.defaultsize", "normal.maxsize", "normal.iconspace", "normal.dockicoeffect", "normal.iconmask", "visual.gear", "visual.gearspeed", "visual.gearleft", "visual.mark", "visual.markspeed", "finder.wincolor", "finder.logotype", "finder.logocolor", "finder.height", "finder.scale", "finder.darkmode", "finder.spacing" };
         static string FileOf(string name) { return Path.Combine(Themes.Dir, name, "look.ini"); }
         public static List<string> All() { return Directory.Exists(Themes.Dir) ? Directory.GetDirectories(Themes.Dir).Select(Path.GetFileName).Where(n => File.Exists(FileOf(n))).OrderBy(n => n).ToList() : new List<string>(); }
         public static bool Save(string name)

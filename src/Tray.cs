@@ -16,6 +16,16 @@ namespace DockFinder
     {
         public IntPtr H; public uint Id, Msg, Ver; public Guid G; public string Tip = ""; public ImageSource Img; public bool Hidden; public string Exe;
         public string Key { get { return Exe ?? ""; } }
+        ImageSource seen; int plain;
+        /// 1 a white sign, -1 a black sign, 0 a picture with colours. White on white cannot be seen, so signs take the colour of the bar's text.
+        public int Plain
+        {
+            get
+            {
+                if (seen == Img) return plain; seen = Img; plain = 0; var b = Img as System.Windows.Media.Imaging.BitmapSource; if (b == null) return 0; var c = new System.Windows.Media.Imaging.FormatConvertedBitmap(b, PixelFormats.Bgra32, null, 0); int w = c.PixelWidth, h = c.PixelHeight; var p = new byte[w * h * 4]; c.CopyPixels(p, w * 4, 0); int n = 0, col = 0; double sum = 0;
+                for (int i = 0; i < p.Length; i += 4) { if (p[i + 3] < 110) continue; n++; int hi = Math.Max(p[i], Math.Max(p[i + 1], p[i + 2])), lo = Math.Min(p[i], Math.Min(p[i + 1], p[i + 2])); if (hi - lo > 45) col++; sum += (hi + lo) / 2.0; } if (n == 0 || n > w * h * 0.88 || col > n * 0.05) return 0; sum /= n; return plain = sum > 205 ? 1 : sum < 60 ? -1 : 0;
+            }
+        }
         void Send(uint m, POINT p)
         {
             if (Ver >= 4) N.SendNotifyMessage(H, Msg, new IntPtr((p.X & 0xffff) | (p.Y << 16)), new IntPtr((long)(m | (Id << 16)))); else N.SendNotifyMessage(H, Msg, new IntPtr(Id), new IntPtr(m));
@@ -78,10 +88,13 @@ namespace DockFinder
             if ((flags & 0x10) != 0 && !string.IsNullOrEmpty(S(288, 256))) { /* balloon: Windows shows it itself */ }
             Fire();
         }
-        public static IEnumerable<TrayIcon> Visible { get { return Icons2.Where(i => !i.Hidden && i.Img != null && !i.Exe.EndsWith("\\windows\\explorer.exe")); } }
+        /// debug.demo=1: made-up icons for pictures and checks.
+        static List<TrayIcon> example; static List<TrayIcon> Example() { return example ?? (example = new[] { 0xE753, 0xE720, 0xE8BD, 0xE713, 0xE774 }.Select((g, i) => new TrayIcon { Exe = "example" + i, Tip = "Example " + (i + 1), Img = i == 0 || i == 3 ? Icons.Render(dc => Glyph(dc, g, i == 0 ? Brushes.White : Brushes.Black)) : Icons.Render(dc => { dc.DrawRoundedRectangle(Look.Br(new[] { Colors.Teal, Color.FromRgb(88, 86, 214), Colors.OrangeRed, Colors.Teal, Color.FromRgb(52, 170, 90) }[i]), null, new Rect(8, 8, 240, 240), 56, 56); Glyph(dc, g, Brushes.White, 150); }) }).ToList()); }
+        static void Glyph(DrawingContext dc, int g, Brush b, double size = 230) { var t = new FormattedText(char.ConvertFromUtf32(g), System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(Look.Glyphs, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), size, b, 1); dc.DrawText(t, new Point(128 - t.Width / 2, 128 - t.Height / 2)); }
+        public static IEnumerable<TrayIcon> Visible { get { return Cfg.B("debug.demo") ? Example() : Icons2.Where(i => !i.Hidden && i.Img != null && !i.Exe.EndsWith("\\windows\\explorer.exe")); } }
         public static UIElement View(TrayIcon t, double size)
         {
-            ImageSource s = t.Img; if (!Cfg.B("finder.systemtray_color", true) && s is System.Windows.Media.Imaging.BitmapSource) { var br = new ImageBrush(s); var r = new System.Windows.Shapes.Rectangle { Width = size, Height = size, Fill = Look.FgB, OpacityMask = br }; return Wrap(t, r); }
+            ImageSource s = t.Img; bool light = EdgeColor.Lum(Look.Fg) > 0.5; if ((!Cfg.B("finder.systemtray_color", true) || t.Plain == 1 && !light || t.Plain == -1 && light) && s is System.Windows.Media.Imaging.BitmapSource) { var br = new ImageBrush(s); var r = new System.Windows.Shapes.Rectangle { Width = size, Height = size, Fill = Look.FgB, OpacityMask = br }; return Wrap(t, r); }
             var im = new Image { Source = s, Width = size, Height = size }; RenderOptions.SetBitmapScalingMode(im, BitmapScalingMode.HighQuality); return Wrap(t, im);
         }
         static UIElement Wrap(TrayIcon t, FrameworkElement e)

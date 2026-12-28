@@ -47,8 +47,13 @@ So I made my own from the first line, with the code open for everyone to read. N
 | | What it does for you |
 |:--|:--|
 | 🚢 **Dock** | Swells under the pointer, shows what is running, live window previews, folders that fan out, badges, and a trash you can drop files on |
-| 🍎 **Menu bar** | The active app's name and menus on the left; Wi-Fi, volume, battery, clock, tray icons and more on the right |
-| 🌡️ **SSD temperature, live** | Read straight from the drive. It changes colour when the drive gets warm, and tells you when it is hot |
+| 🍎 **Menu bar** | The active app's name and menus, Wi-Fi, volume, battery, clock, tray icons and more. Every icon stands where you want it: left, middle or right |
+| 🖼️ **One piece with your window** | When a window is maximised, the bar takes its colour |
+| 🌡️ **SSD temperature, live** | Read straight from the drive, with what was read and written today and right now. It tells you when the drive gets hot |
+| 📶 **Network speed** | Down and up on the bar, in any size, and how much you used today on each network |
+| 🧠 **Free memory** | One click on the memory icon gives back what programs do not need at the moment |
+| 🎨 **Icon packs** | Six packs, five shapes, seven Explorer icons, your own colours, and eight ready-made looks |
+| 🧩 **Open several apps at once** | Choose the apps; one icon in the Dock opens all of them |
 | 🛡️ **Ads blocked, live** | If you use [**Dhaal**](https://github.com/mdsabithossainsami/Dhaal), its count of blocked ads and trackers ticks up on your bar |
 | 🚀 **Launchpad** | All your apps on one screen, with search, pages and folders |
 | 🎛️ **Control Centre** | Wi-Fi, Bluetooth, dark mode, sound, brightness and music in one place |
@@ -91,7 +96,7 @@ So I made my own from the first line, with the code open for everyone to read. N
 
 ## 🎨 Make it yours
 
-**Everything on the bar can be changed.** Hold <kbd>Ctrl</kbd> and drag an icon to move it. Right-click it to hide it, to add others or to open its options.
+**Everything on the bar can be changed.** Drag an icon with the mouse to move it, also into the middle or to the left. Right-click it to hide it, to add others or to open its options.
 
 <table>
   <tr>
@@ -126,9 +131,9 @@ All settings are in **one window with three parts**: *Finder* (the bar), *Dock* 
 2. Start **`DockFinder.exe`**. Windows will probably show a blue **"Windows protected your PC"** box, because I have not bought a certificate to sign the file. If you trust this page, press **More info → Run anyway**. If you are not sure, don't run it. Each release shows the SHA-256 of the file, so you can check your download.
 3. Choose your language and whether the Windows taskbar should hide. Done.
 
-To start it together with Windows: **Settings → General → Start on boot method**.
+To start it together with Windows: **Settings → General → Open the Dock and Finder when Windows starts**.
 
-To close it, click the icon at the far left of the bar and choose **Quit**. To remove it, first set *Start on boot method* back to *Don't start on boot*, quit, and delete the folder. That is all; there is nothing else to clean up.
+To close it, click the icon at the far left of the bar and choose **Exit DockFinder**. *Restart dock* is there too. To remove it, first switch *Open the Dock and Finder when Windows starts* off, quit, and delete the folder. That is all; there is nothing else to clean up.
 
 It needs 64-bit Windows 11, or Windows 10 (version 1903 or newer). I test it on Windows 11; if something looks wrong on Windows 10, please [tell me](../../issues).
 
@@ -145,9 +150,12 @@ You don't have to believe me. You can look:
 | Weather | open-meteo.com | the city you typed |
 | Lyrics on the bar | lrclib.net | title and artist of the song |
 | *Check for updates* button | github.com | nothing about you |
+| *Download and install here* for Dhaal or Satas | github.com | nothing about you |
 | *Search the web* | opens DuckDuckGo in your browser | the words you typed |
 
-- **It has no account, no ads and no statistics.** Your settings are plain text files in the `data` folder next to the program.
+- **Dhaal and Satas are only fetched when you press the button.** You can also open their GitHub page instead. DockFinder takes the installer from my own GitHub pages only, compares it with the SHA-256 that GitHub lists, and throws it away if it does not match.
+- **It has no account, no ads and no statistics.** Your settings are plain text files in the `data` folder next to the program. The sums of today for the drives stay there too.
+- **For the colour of a maximised window** it looks at one thin line of the screen, just below the bar. Nothing of it is kept, and you can switch it off.
 - **What it changes in Windows, it puts back.** The hidden taskbar and the minimise animation return when you quit. If the program ever crashes, a small guard brings them back.
 - **Files you drop on the trash go to the Recycle Bin.** They are never deleted directly.
 
@@ -157,7 +165,7 @@ Being honest is part of being safe:
 
 - The animations with which *other* programs open and close stay those of Windows. Changing them would mean putting code into those programs.
 - *Focus* only opens the page of Windows, because Windows lets no other program switch it.
-- The frosted glass is drawn from your wallpaper, on Windows versions that offer no real blur to other programs. Windows lying behind a panel are then not visible through it.
+- The glass of Dock, menus and panels softens a picture of what is behind them, taken at the moment they open or a window changes; it does not follow a playing video. The picture is only shown there and never saved or sent. The Preferences window is frosted from your wallpaper, the menu bar from the wallpaper or the colour of a maximised window.
 - The SSD temperature needs a drive that reports it. Most NVMe drives do; some USB drives do not.
 
 ## 🛠️ Build it yourself
@@ -179,9 +187,12 @@ The result is in `bin`. `bin\DockFinder.exe --selftest C:\test` opens every page
 | `Dock.cs`, `DockActions.cs`, `DockExtra.cs` | the Dock: swelling, clicks, menus, folders |
 | `Effects.cs` | genie and other effects, window previews |
 | `Finder.cs`, `BarItems.cs`, `Flyouts.cs`, `Tray.cs` | the bar, its icons and panels, tray icons |
-| `Links.cs` | SSD temperature and the count from Dhaal |
+| `Bar.cs`, `Usage.cs` | the three parts of the bar, network speed, colour of a window; sums of the day, freeing memory, 12 and 24 hours |
+| `Links.cs`, `Get.cs` | SSD temperature and the count from Dhaal; fetching Dhaal or Satas after a click |
+| `Style.cs`, `Pins.cs` | icon packs, ready-made looks, movement; programs pinned to the taskbar, opening several apps together |
 | `Launchpad.cs`, `Extras.cs`, `More.cs` | Launchpad, Stage Manager, hot corners, shortcuts, lyrics, update check |
 | `Settings.cs`, `Look.cs`, `Icons.cs`, `Config.cs` | settings window, colours and glass, icons and themes, text files and languages |
+| `Glass.cs` | the real glass: picture, blur, tint for readable text, light on the edges |
 | `Services.cs`, `Windows.cs`, `Native.cs` | sound, brightness, Wi-Fi, battery, list of windows, taskbar |
 | `SelfTest.cs` | the self-test |
 

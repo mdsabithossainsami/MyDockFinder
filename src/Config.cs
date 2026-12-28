@@ -30,7 +30,7 @@ namespace DockFinder
         /// UTF-16 (with or without BOM) and UTF-8 are both seen in the wild.
         static string ReadText(string f)
         {
-            var b = File.ReadAllBytes(f);
+            byte[] b; using (var s = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { b = new byte[s.Length]; int at = 0, k; while (at < b.Length && (k = s.Read(b, at, b.Length - at)) > 0) at += k; }
             if (b.Length > 1 && b[0] == 0xFF && b[1] == 0xFE) return Encoding.Unicode.GetString(b, 2, b.Length - 2);
             if (b.Length > 3 && b[1] == 0 && b[3] == 0) return Encoding.Unicode.GetString(b);
             if (b.Length > 2 && b[0] == 0xEF && b[1] == 0xBB) return Encoding.UTF8.GetString(b, 3, b.Length - 3);
@@ -70,14 +70,21 @@ namespace DockFinder
         public static string Root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
         public static string Data = Path.Combine(Root, "data");
         public static string FileName { get { return Path.Combine(Data, "config.ini"); } }
-        static Ini ini = new Ini();
-        static DispatcherTimer saver;
+        static Ini ini = new Ini(); static readonly object gate = new object();
+        /// Answers already looked up; the clocks and animations ask for the same few settings many times a second.
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> seen = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static DispatcherTimer saver; static bool dirty, unread;
         public static bool FirstRun;
         /// raised with "section.key" after a change
         public static event Action<string> Changed;
 
-        public static void Load() { FirstRun = !File.Exists(FileName); ini = Ini.Load(FileName); }
-        public static string S(string key, string def = "") { var p = key.Split(new[] { '.' }, 2); var v = ini.Get(p[0], p[1]); return v ?? def; }
+        /// The file can be busy or just being replaced by another copy of the program: ask again, and never take "not readable" for "empty".
+        public static void Load()
+        {
+            for (int n = 0; ; n++) try { bool none = !File.Exists(FileName); if (none && n < 4 && File.Exists(Path.Combine(Data, "ico.ini"))) { System.Threading.Thread.Sleep(80); continue; } FirstRun = none; var i = Ini.Load(FileName); lock (gate) { ini = i; seen.Clear(); dirty = unread = false; } return; }
+                catch (Exception e) { if (n < 30 && (e is IOException || e is UnauthorizedAccessException)) { System.Threading.Thread.Sleep(80); continue; } Log.Write("settings cannot be read, so they are not written either", e); unread = true; FirstRun = false; return; }
+        }
+        public static string S(string key, string def = "") { string v; if (!seen.TryGetValue(key, out v)) lock (gate) { var p = key.Split(new[] { '.' }, 2); seen[key] = v = ini.Get(p[0], p[1]); } return v ?? def; }
         public static int I(string key, int def = 0) { double d; return double.TryParse(S(key, null), NumberStyles.Float, CultureInfo.InvariantCulture, out d) ? (int)Math.Round(d) : def; }
         public static double D(string key, double def = 0) { double d; return double.TryParse(S(key, null), NumberStyles.Float, CultureInfo.InvariantCulture, out d) ? d : def; }
         public static bool B(string key, bool def = false) { var v = S(key, null); return string.IsNullOrEmpty(v) ? def : v != "0"; }
@@ -86,19 +93,23 @@ namespace DockFinder
             var p = key.Split(new[] { '.' }, 2);
             var s = val is bool ? ((bool)val ? "1" : "0") : Convert.ToString(val, CultureInfo.InvariantCulture);
             if (S(key, null) == s) return;
-            ini.Set(p[0], p[1], s); SaveSoon();
+            lock (gate) { ini.Set(p[0], p[1], s); seen[key] = s; dirty = true; } SaveSoon();
             if (notify && Changed != null) Changed(key);
         }
-        public static Ini Raw { get { return ini; } }
+        /// The whole file, also for changes; whoever changes it calls Flush.
+        public static Ini Raw { get { dirty = true; return ini; } }
         /// Tells everyone that a setting (or a whole part of them) is new, although Set was not used.
-        public static void Touch(string key) { if (Changed != null) Changed(key); }
-        public static void Replace(Ini n) { ini = n; Flush(); }
+        public static void Touch(string key) { lock (gate) seen.Clear(); if (Changed != null) Changed(key); }
+        public static void Replace(Ini n) { lock (gate) { ini = n; seen.Clear(); dirty = true; } Flush(); }
         static void SaveSoon()
         {
             if (saver == null) { saver = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) }; saver.Tick += (s, e) => { saver.Stop(); Flush(); }; }
             saver.Stop(); saver.Start();
         }
-        public static void Flush() { try { ini.Save(FileName); } catch (Exception ex) { Log.Write("config save", ex); } }
+        public static void Flush()
+        {
+            lock (gate) { if (!dirty || unread) return; for (int n = 0; ; n++) try { ini.Save(FileName); dirty = false; return; } catch (Exception ex) { if (n < 6 && ex is IOException) { System.Threading.Thread.Sleep(40); continue; } Log.Write("config save", ex); return; } }
+        }
         public static List<string> List(string key) { return S(key).Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries).ToList(); }
         public static void SetList(string key, IEnumerable<string> v) { Set(key, string.Join("|", v)); }
     }

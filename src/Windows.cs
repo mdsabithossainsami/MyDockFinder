@@ -12,7 +12,7 @@ namespace DockFinder
 {
     public class AppWin
     {
-        public IntPtr H; public uint Pid; public string Path, Aumid, Title; public RECT Last; public bool Min; public Mon Screen;
+        public IntPtr H; public uint Pid; public string Path, Aumid, Title; public RECT Last; public bool Min; public Mon Screen; internal int Asked;
         /// stable identity of the application: packaged id, else exe path
         public string Key { get { return (Aumid != null && Aumid.Contains("!") ? Aumid : Path ?? "").ToLowerInvariant(); } }
         public string Exe { get { return Path == null ? "" : System.IO.Path.GetFileName(Path).ToLowerInvariant(); } }
@@ -47,10 +47,18 @@ namespace DockFinder
         {
             if (h == IntPtr.Zero || obj != 0) return;
             if (ev == N.EV_MINSTART) { AppWin w; if (known.TryGetValue(h, out w) && Minimizing != null) Log.Try("minimize", () => Minimizing(w)); }
-            if (ev == N.EV_NAME && !known.ContainsKey(h)) return;
+            // buttons, tooltips and helper windows come and go all the time; only windows of programs are worth a look
+            AppWin k; bool mine = known.TryGetValue(h, out k) && k.Title != null; if (ev == N.EV_NAME && mine) { k.Title = N.Text(h); return; }
+            if (!mine && ev != N.EV_FOREGROUND && !(N.GetWindow(h, 4) == IntPtr.Zero && IsApp(h))) return;
             if (ev == N.EV_FOREGROUND) UpdateFront(h);
             if (!soon.IsEnabled) soon.Start();
         }
+        /// Our own windows that behave like a program's window (the preferences): they are in the Dock and on the taskbar.
+        public static readonly HashSet<IntPtr> Own = new HashSet<IntPtr>(); public static bool Ours(IntPtr h) { return Own.Contains(h); }
+        /// The preferences while they are in front. Front stays the program the user worked with, because the menus of the bar belong to it.
+        public static AppWin OwnFront { get { if (Own.Count == 0) return null; var h = N.GetForegroundWindow(); return Own.Contains(h) ? Wins.FirstOrDefault(w => w.H == h) : null; } }
+        public static void Add(IntPtr h) { Own.Add(h); if (!Popup.Offscreen) Scan(); }
+        public static void Drop(IntPtr h) { if (Own.Remove(h) && !Popup.Offscreen && proc != null) Scan(); }
         static void UpdateFront(IntPtr h)
         {
             if (N.Pid(h) == me) return; var c = N.Class(h);
@@ -87,10 +95,12 @@ namespace DockFinder
             var list = new List<AppWin>(); bool diff = false; var fresh = new List<AppWin>();
             N.EnumWindows((h, l) =>
             {
-                if (!IsApp(h) || N.Pid(h) == me) return true; AppWin w;
+                if (!IsApp(h) || N.Pid(h) == me && !Own.Contains(h)) return true; AppWin w;
                 if (!known.TryGetValue(h, out w)) { w = Make(h); known[h] = w; diff = true; fresh.Add(w); }
+                // a Store app shows its frame before the program inside is there: ask a few times who it really is
+                if (w.Asked < 20 && (w.Path == null || w.Exe == "applicationframehost.exe")) { w.Asked++; var q = Make(h); if (q.Path != null && q.Path != w.Path) { w.Pid = q.Pid; w.Path = q.Path; w.Aumid = q.Aumid; diff = true; } }
                 if (w.Path == null) return true;
-                var t = N.Text(h); if (t != w.Title) { w.Title = t; diff = true; }
+                w.Title = N.Text(h);
                 bool m = N.IsIconic(h); if (m != w.Min) { w.Min = m; diff = true; }
                 if (!m) { w.Last = N.Frame(h); w.Screen = Mon.OfWindow(h); }
                 list.Add(w); return true;
@@ -167,6 +177,7 @@ namespace DockFinder
                 return all = l.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             }
         }
+        public static App Find(string name) { var l = all; return l == null || string.IsNullOrEmpty(name) ? null : l.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.CurrentCultureIgnoreCase)); }
         public static string NameOf(string aumid) { if (all == null) return null; var a = all.FirstOrDefault(x => string.Equals(x.Id, aumid, StringComparison.OrdinalIgnoreCase)); return a == null ? null : a.Name; }
         public static void Launch(App a) { if (a.Id.Contains("!")) Tracker.Launch(a.Id); else Process.Start("explorer.exe", "\"shell:AppsFolder\\" + a.Id + "\""); }
     }
@@ -181,7 +192,8 @@ namespace DockFinder
             IntPtr h = IntPtr.Zero; while ((h = N.FindWindowEx(IntPtr.Zero, h, "Shell_TrayWnd", null)) != IntPtr.Zero) if (IsExplorer(h)) yield return h;
             h = IntPtr.Zero; while ((h = N.FindWindowEx(IntPtr.Zero, h, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero) if (IsExplorer(h)) yield return h;
         }
-        static bool IsExplorer(IntPtr h) { var p = N.ProcessPath(N.Pid(h)); return p != null && p.EndsWith("\\explorer.exe", StringComparison.OrdinalIgnoreCase); }
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, KeyValuePair<uint, bool>> whose = new System.Collections.Concurrent.ConcurrentDictionary<IntPtr, KeyValuePair<uint, bool>>();
+        static bool IsExplorer(IntPtr h) { uint pid = N.Pid(h); KeyValuePair<uint, bool> k; if (whose.TryGetValue(h, out k) && k.Key == pid) return k.Value; var p = N.ProcessPath(pid); bool yes = p != null && p.EndsWith("\\explorer.exe", StringComparison.OrdinalIgnoreCase); if (p != null) whose[h] = new KeyValuePair<uint, bool>(pid, yes); return yes; }
         public static IntPtr RealTray { get { return Bars().FirstOrDefault(); } }
 
         static void AutoHide(bool on)
@@ -228,15 +240,21 @@ namespace DockFinder
         public static void StartGuard() { Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--guard " + Process.GetCurrentProcess().Id) { UseShellExecute = false, CreateNoWindow = true }); }
         public static void Guard(int pid)
         {
-            try { Process.GetProcessById(pid).WaitForExit(); } catch { }
-            System.Threading.Thread.Sleep(300); Cfg.Load(); UndoAll();
+            uint code = 0; var from = DateTime.Now; try { var p = Process.GetProcessById(pid); var h = p.Handle; p.WaitForExit(); GetExitCodeProcess(h, out code); } catch { }
+            // ended properly and nothing left to give back, or already running again (a restart): then hands off
+            System.Threading.Thread.Sleep(300); if (App.Running) return; Cfg.Load(); if (code == 0 && !Cfg.B("state.taskbar_hidden") && !Cfg.B("state.anim_off") && !Cfg.B("state.icons_hidden")) return; UndoAll();
+            // after a crash it comes back, like a service would; not when the user ended it, and not again and again
+            if (code >= 0x80000000 && (DateTime.Now - from).TotalSeconds > 30 && Cfg.B("normal.keepalive", true)) { Log.Write("came back after a crash, code " + code.ToString("X8")); Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location) { UseShellExecute = false }); }
         }
+        [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
     }
 
     /// Reserves a strip of the screen, as the taskbar does.
     public class AppBar
     {
-        readonly IntPtr h; bool on; readonly uint msg = N.RegisterWindowMessage("DockFinderAppBar");
+        /// Explorer forgets every reserved strip when it is started again; the bars then have to ask anew.
+        static int era; public static void Lost() { era++; }
+        readonly IntPtr h; int since = -1; bool on { get { return since == era; } set { since = value ? era : -1; } } readonly uint msg = N.RegisterWindowMessage("DockFinderAppBar");
         public AppBar(IntPtr hwnd) { h = hwnd; }
         /// edge: 0 left 1 top 2 right 3 bottom. Returns the rectangle Windows granted.
         public RECT Set(uint edge, RECT want)
