@@ -53,7 +53,7 @@ namespace DockFinder
             foreach (var p in NetworkInformation.GetConnectionProfiles()) try { var u = await p.GetNetworkUsageAsync(from, DateTimeOffset.Now, DataUsageGranularity.Total, any); var n = new Net { Name = p.ProfileName, Wifi = p.IsWlanConnectionProfile, On = p.GetNetworkConnectivityLevel() != NetworkConnectivityLevel.None, Down = u.Sum(x => (long)x.BytesReceived), Up = u.Sum(x => (long)x.BytesSent) }; if (n.Down + n.Up > 0 || n.On && n.Wifi) l.Add(n); } catch (Exception e) { Log.Write("network use: " + e.Message); }
             return l.OrderByDescending(n => n.On).ThenByDescending(n => n.Down + n.Up).ToList();
         }
-        static UIElement Pair(string a, string b, double size = 12) { return UI.Row(UI.Text("↓", size, Look.Br(Color.FromRgb(10, 132, 255)), FontWeights.Bold), UI.Text(a, size, null, FontWeights.SemiBold).M(3, 0, 10), UI.Text("↑", size, Look.Br(Color.FromRgb(48, 209, 88)), FontWeights.Bold), UI.Text(b, size, null, FontWeights.SemiBold).M(3)); }
+        static UIElement Pair(string a, string b, double size = 12) { return UI.Row(UI.Text("↑", size, Look.Br(Color.FromRgb(48, 209, 88)), FontWeights.Bold), UI.Text(b, size, null, FontWeights.SemiBold).M(3, 0, 10), UI.Text("↓", size, Look.Br(Color.FromRgb(10, 132, 255)), FontWeights.Bold), UI.Text(a, size, null, FontWeights.SemiBold).M(3)); }
         /// "Today on this network" for the Wi-Fi and the speed panel. wifi = only the wireless ones.
         public static FrameworkElement Today(Popup p, bool wifi)
         {
@@ -63,15 +63,15 @@ namespace DockFinder
                 foreach (var n in l.Take(4)) { var t = UI.Text(n.Name, 12); t.MaxWidth = 104; t.HorizontalAlignment = HorizontalAlignment.Left; box.Children.Add(UI.Split(t, Pair(Size(n.Down), Size(n.Up))).M(2, 3, 2, 3)); }
                 box.Children.Insert(0, UI.Text(Lang.T(wifi ? "Used today on Wi-Fi" : "Used today"), 11, Look.Fg2B, FontWeights.SemiBold).M(2, 0, 0, 3)); if (l.Count > 1) box.Children.Add(UI.Split(UI.Text(Lang.T("Together"), 12, Look.Fg2B), UI.Text(Size(l.Sum(n => n.Down + n.Up)), 12, null, FontWeights.SemiBold)).M(2, 3, 2, 0));
             };
-            Action load = async () => { if (busy) return; busy = true; try { show(known = await Networks()); } catch (Exception e) { Log.Write("network use", e); } finally { busy = false; } }; show(known);
+            Action load = async () => { if (busy) return; busy = true; try { show(known = await Task.Run(() => Networks())); /* Windows takes its time over this; the bar must not wait */ } catch (Exception e) { Log.Write("network use", e); } finally { busy = false; } }; show(known);
             load(); var t2 = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) }; t2.Tick += (s, e) => load(); t2.Start(); p.Closed += (s, e) => t2.Stop(); return card;
         }
         static List<Net> known = new List<Net>(); // the last answer, shown while Windows counts anew
         public static void Speed(int x, int y, string key)
         {
-            Popup.CloseAll(); var p = new Popup { Key = key }; var d = UI.Text("", 19, null, FontWeights.SemiBold); var u = UI.Text("", 19, null, FontWeights.SemiBold); var gd = new Curve { Height = 40 }; var gu = new Curve { Height = 40 }; Func<string, Color, TextBlock, Curve, UIElement> C = (n, c, t, g) => { var k = UI.Card(UI.Col(UI.Text(Lang.T(n), 11, Look.Br(c), FontWeights.SemiBold), t, g.M(0, 5, 0, 0)), 9); k.Width = 139; return k; };
+            Popup.CloseAll(); var p = new Popup { Key = key }; var d = UI.Text("", 19, null, FontWeights.SemiBold); var u = UI.Text("", 19, null, FontWeights.SemiBold); var gd = new Curve { Height = 30, Width = 128 }; var gu = new Curve { Height = 30, Width = 128 }; Func<string, Color, TextBlock, Curve, UIElement> C = (n, c, t, g) => { var k = UI.Card(UI.Split(UI.Col(UI.Text((n == "Upload" ? "↑ " : "↓ ") + Lang.T(n), 11, Look.Br(c), FontWeights.SemiBold), t), g), 8); k.Margin = new Thickness(0, 0, 0, 6); return k; };
             Action tick = () => { d.Text = Sys.Rate(Sys.Down); u.Text = Sys.Rate(Sys.Up); gd.Set(Sys.PastDown, 0, 0, Color.FromRgb(10, 132, 255)); gu.Set(Sys.PastUp, 0, 0, Color.FromRgb(48, 209, 88)); }; tick(); var tm = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; tm.Tick += (s, e) => tick(); tm.Start(); p.Closed += (s, e) => tm.Stop();
-            p.Content = UI.Col(UI.Text(Lang.T("Network speed"), 13, null, FontWeights.SemiBold).M(2, 0, 0, 8), UI.Row(C("Download", Color.FromRgb(10, 132, 255), d, gd), ((FrameworkElement)C("Upload", Color.FromRgb(48, 209, 88), u, gu)).M(7)), Today(p, false).M(0, 7, 0, 7), UI.Line(), UI.Hover(UI.Text(Lang.T("Options") + "…", 13), () => { Popup.CloseAll(); SettingsWindow.Open("Hardware Status"); }, 5, new Thickness(8, 5, 8, 5))).With(c => { c.Margin = new Thickness(10); c.Width = 285; }); p.ShowAt(x, y);
+            p.Content = UI.Col(UI.Text(Lang.T("Network speed"), 13, null, FontWeights.SemiBold).M(2, 0, 0, 8), C("Upload", Color.FromRgb(48, 209, 88), u, gu), C("Download", Color.FromRgb(10, 132, 255), d, gd), NetApps.List(p).M(0, 0, 0, 6), Today(p, false).M(0, 0, 0, 7), UI.Line(), UI.Hover(UI.Text(Lang.T("Options") + "…", 13), () => { Popup.CloseAll(); SettingsWindow.Open("Hardware Status"); }, 5, new Thickness(8, 5, 8, 5))).With(c => { c.Margin = new Thickness(10); c.Width = 285; }); p.ShowAt(x, y);
         }
     }
 

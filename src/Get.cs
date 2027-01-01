@@ -67,7 +67,7 @@ namespace DockFinder
             return null;
         }
         static HttpWebRequest Web(string url) { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; var r = (HttpWebRequest)WebRequest.Create(url); r.UserAgent = "DockFinder"; r.Timeout = r.ReadWriteTimeout = 20000; return r; }
-        public Release Latest() { using (var a = Web("https://api.github.com/repos/" + Maker + "/" + Name + "/releases/latest").GetResponse()) using (var t = new StreamReader(a.GetResponseStream(), Encoding.UTF8)) return Read(t.ReadToEnd()); }
+        public Release Latest() { return Read(Net.Text("https://api.github.com/repos/" + Maker + "/" + Name + "/releases/latest")); }
         /// Saves and checks the file. Returns null when it is not exactly what GitHub lists; then nothing is kept.
         public static string Save(Stream from, Release r, string dir, Action<long> at, Func<bool> stop)
         {

@@ -14,7 +14,7 @@ $refs = 'mscorlib','System','System.Core','System.Xml','System.Drawing','System.
         'System.Runtime','System.Runtime.WindowsRuntime','System.Runtime.InteropServices.WindowsRuntime','System.Threading.Tasks','System.Collections','System.Web.Extensions','System.ServiceProcess','System.Data' | ForEach-Object { "/r:$fw\$_.dll" }
 $refs += 'PresentationCore','PresentationFramework','WindowsBase','WindowsFormsIntegration','UIAutomationClient','UIAutomationTypes' | ForEach-Object { "/r:$fw\WPF\$_.dll" }
 $src = Get-ChildItem "$root\src" -Filter *.cs | ForEach-Object { $_.FullName }
-$a = @('/nologo','/noconfig','/nostdlib+','/target:winexe','/platform:x64','/optimize+','/langversion:latest','/utf8output','/nowarn:1701,1702,0649,0169,0414,0067',
+$a = @('/nologo','/noconfig','/nostdlib+','/target:winexe','/platform:x64','/optimize+','/highentropyva+','/langversion:latest','/utf8output','/nowarn:1701,1702,0649,0169,0414,0067',
        "/win32manifest:$root\src\app.manifest", "/out:$out\DockFinder.exe", "/r:$winmd") + $refs + $src
 if (Test-Path "$root\src\app.ico") { $a += "/win32icon:$root\src\app.ico" }
 # A running copy keeps its file: move it aside, the new one is used at the next start.

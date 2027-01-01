@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace DockFinder
 {
@@ -35,6 +36,15 @@ namespace DockFinder
     {
         static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource> cache = new System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource>();
         public static void Clear() { cache.Clear(); }
+        // ---- icons made on a thread of their own, handed over when they are ready
+        static readonly Queue<KeyValuePair<string, Action<ImageSource>>> want = new Queue<KeyValuePair<string, Action<ImageSource>>>(); static bool making;
+        public static void Later(string path, Dispatcher to, Action<ImageSource> done)
+        {
+            lock (want) { want.Enqueue(new KeyValuePair<string, Action<ImageSource>>(path, s => to.BeginInvoke(DispatcherPriority.Background, new Action(() => done(s))))); if (making) return; making = true; }
+            var t = new System.Threading.Thread(() => { while (true) { KeyValuePair<string, Action<ImageSource>> x; lock (want) { if (want.Count == 0) { making = false; return; } x = want.Dequeue(); } try { x.Value(App(x.Key)); } catch (Exception e) { Log.Write("icon " + x.Key, e); } } }) { IsBackground = true }; t.SetApartmentState(System.Threading.ApartmentState.STA); t.Start();
+        }
+        /// Launchpad is closed for a while: its hundreds of pictures need not stay in memory. What the Dock shows it holds itself.
+        public static void Forget() { foreach (var k in cache.Keys.Where(k => k.Contains("shell:AppsFolder")).ToList()) { ImageSource s; cache.TryRemove(k, out s); } }
         /// Builds icons on a background thread so Launchpad opens with them ready.
         public static void Prefetch(List<string> paths) { var t = new System.Threading.Thread(() => { foreach (var p in paths) { try { App(p); } catch (Exception e) { Log.Write("prefetch " + p, e); } } }) { IsBackground = true, Priority = System.Threading.ThreadPriority.BelowNormal }; t.SetApartmentState(System.Threading.ApartmentState.STA); t.Start(); }
 
@@ -91,8 +101,15 @@ namespace DockFinder
         }
         public static bool Ready(string path) { return cache.ContainsKey((Cfg.B("normal.iconmask", true) ? "m|" + Pack.Key : "r|") + path); }
         public static ImageSource Raw(string path) { return App(path, false); }
+        /// The picture of a program file; an app from the Store has a proper one only under its name in the list of apps.
+        public static ImageSource OfFile(string path) { return Raw(Family(path) == null ? path : AppList.IdOf(Family(path)) ?? path); }
+        /// C:\...\WindowsApps\Name_1.2.3.0_x64__abc\x.exe -> Name_abc
+        public static string Family(string path) { var m = System.Text.RegularExpressions.Regex.Match(path ?? "", @"\\WindowsApps\\([^\\_]+)_[^\\]*__([^\\_]+)\\"); return m.Success ? m.Groups[1].Value + "_" + m.Groups[2].Value : null; }
         /// A picture from a file, drawn like the icon of a program.
         public static ImageSource Tiled(string file) { var s = File(file) as BitmapSource; return s == null || !Cfg.B("normal.iconmask", true) ? s : Plate(Trim(s)); }
+
+        /// Just the picture, without a tile behind it and without the empty edge around it.
+        public static ImageSource Bare(BitmapSource s) { if (s == null) return null; Int32Rect r; double c; Measure(s, out r, out c); if (r.Width < 8) return s; int z = Math.Min(Math.Min(s.PixelWidth, s.PixelHeight), Math.Max(r.Width, r.Height) + 2), x = Math.Max(0, Math.Min(s.PixelWidth - z, r.X + r.Width / 2 - z / 2)), y = Math.Max(0, Math.Min(s.PixelHeight - z, r.Y + r.Height / 2 - z / 2)); var b = new CroppedBitmap(s, new Int32Rect(x, y, z, z)); b.Freeze(); return b; }
 
         /// The shell returns small icons centred in a 256px canvas; crop them back.
         static BitmapSource Trim(BitmapSource s)

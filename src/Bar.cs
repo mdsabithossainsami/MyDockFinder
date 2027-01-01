@@ -31,28 +31,29 @@ namespace DockFinder
         public static void Set(TextBlock t, string s, string widest = null) { t.Text = s; var k = digits.Replace(widest ?? s, "0"); if (t.Tag as string == k) return; t.Tag = k; System.Windows.Documents.Typography.SetNumeralAlignment(t, FontNumeralAlignment.Tabular); t.MinWidth = Math.Ceiling(Width(t, k)); }
     }
 
-    /// Speed down and up, each number in a column of its own.
+    /// Speed up and down, upload above download (or before it in one line), each number in a column of its own.
     public class NetView : Grid
     {
         readonly TextBlock[] num = new TextBlock[2], unit = new TextBlock[2];
-        public static bool One { get { return Cfg.I("finder.net_style") == 1; } }
-        public NetView(double room)
+        /// The disk item looks the same, with settings of its own.
+        readonly bool disk, one, turned;
+        public NetView(double room, bool forDisk = false)
         {
-            bool one = One, colour = Cfg.B("finder.net_color", true); double k = Math.Max(60, Math.Min(250, Cfg.D("finder.net_size", 100))) / 100, fs = one ? Math.Min(12.5 * k, room / 1.25) : Math.Min(9.6 * k, room / 2.24); VerticalAlignment = VerticalAlignment.Center; for (int i = 0; i < (one ? 6 : 3); i++) ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); if (!one) for (int i = 0; i < 2; i++) RowDefinitions.Add(new RowDefinition { Height = new GridLength(fs * 1.12) });
+            disk = forDisk; var set = disk ? "finder.io_" : "finder.net_"; one = Cfg.I(set + "style") == 1; turned = disk && Cfg.I("finder.io_first") == 1; bool colour = Cfg.B(set + "color", true); double k = Math.Max(60, Math.Min(250, Cfg.D(set + "size", 100))) / 100, fs = one ? Math.Min(12.5 * k, room / 1.25) : Math.Min(9.6 * k, room / 2.24); VerticalAlignment = VerticalAlignment.Center; for (int i = 0; i < (one ? 6 : 3); i++) ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); if (!one) for (int i = 0; i < 2; i++) RowDefinitions.Add(new RowDefinition { Height = new GridLength(fs * 1.12) });
             for (int i = 0; i < 2; i++)
             {
-                var a = T(i == 0 ? "↓" : "↑", fs, colour ? Look.Br(i == 0 ? Color.FromRgb(48, 148, 255) : Color.FromRgb(48, 209, 88)) : Look.FgB); a.FontWeight = FontWeights.Bold; num[i] = T("", fs, Look.FgB); num[i].TextAlignment = TextAlignment.Right; num[i].Width = Math.Ceiling(Math.Max(Steady.Width(num[i], "00.0"), Steady.Width(num[i], "000"))) + 1; num[i].Margin = new Thickness(fs * 0.2, 0, fs * 0.28, 0); unit[i] = T("", fs, Look.FgB); unit[i].Width = Math.Ceiling(Math.Max(Steady.Width(unit[i], Bits ? "Mb/s" : "MB/s"), Steady.Width(unit[i], "KB/s"))); if (one && i == 1) a.Margin = new Thickness(fs * 0.6, 0, 0, 0);
+                bool read = (i == 0) != turned; var a = T(disk ? DiskIO.Sign(read) : i == 0 ? "↑" : "↓", fs, colour ? Look.Br(disk ? read ? DiskIO.ReadColor : DiskIO.WriteColor : i == 0 ? Color.FromRgb(48, 209, 88) : Color.FromRgb(48, 148, 255)) : Look.FgB); a.FontWeight = FontWeights.Bold; num[i] = T("", fs, Look.FgB); num[i].TextAlignment = TextAlignment.Right; num[i].Width = Math.Ceiling(Math.Max(Steady.Width(num[i], "00.0"), Steady.Width(num[i], "000"))) + 1; num[i].Margin = new Thickness(fs * 0.2, 0, fs * 0.28, 0); unit[i] = T("", fs, Look.FgB); unit[i].Width = Math.Ceiling(Math.Max(Steady.Width(unit[i], Bits ? "Mb/s" : "MB/s"), Steady.Width(unit[i], "KB/s"))); if (one && i == 1) a.Margin = new Thickness(fs * 0.6, 0, 0, 0);
                 var row = new[] { a, num[i], unit[i] }; for (int c = 0; c < 3; c++) { SetColumn(row[c], one ? i * 3 + c : c); if (!one) SetRow(row[c], i); Children.Add(row[c]); }
             }
             Take();
         }
-        static TextBlock T(string s, double fs, Brush b) { var t = UI.Text(s, 12, b); t.FontSize = fs; t.TextTrimming = TextTrimming.None; t.LineHeight = fs * 1.12; t.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; if (!One) t.VerticalAlignment = VerticalAlignment.Top; System.Windows.Documents.Typography.SetNumeralAlignment(t, FontNumeralAlignment.Tabular); return t; }
-        static bool Bits { get { return Cfg.I("finder.net_unit") == 1; } }
+        TextBlock T(string s, double fs, Brush b) { var t = UI.Text(s, 12, b); t.FontSize = fs; t.TextTrimming = TextTrimming.None; t.LineHeight = fs * 1.12; t.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; if (!one) t.VerticalAlignment = VerticalAlignment.Top; System.Windows.Documents.Typography.SetNumeralAlignment(t, FontNumeralAlignment.Tabular); return t; }
+        bool Bits { get { return !disk && Cfg.I("finder.net_unit") == 1; } }
         public static string[] Parts(double bytes, bool bits)
         {
             double v = bytes * (bits ? 8 : 1), step = bits ? 1000 : 1024; int i = 0; v /= step; while (v >= 999.5 && i < 2) { v /= step; i++; } return new[] { v.ToString(i == 0 || v >= 99.95 ? "0" : "0.0", System.Globalization.CultureInfo.InvariantCulture), "KMG"[i] + (bits ? "b/s" : "B/s") };
         }
-        public void Take() { for (int i = 0; i < 2; i++) { var p = Parts(i == 0 ? Sys.Down : Sys.Up, Bits); num[i].Text = p[0]; unit[i].Text = p[1]; } }
+        public void Take() { for (int i = 0; i < 2; i++) { var p = Parts(disk ? (i == 0) != turned ? DiskIO.Read : DiskIO.Write : i == 0 ? Sys.Up : Sys.Down, Bits); num[i].Text = p[0]; unit[i].Text = p[1]; } }
     }
 
     /// A sign from the icon font that can be struck through: "/" means off.

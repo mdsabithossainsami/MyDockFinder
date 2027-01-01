@@ -24,7 +24,10 @@ namespace DockFinder
         /// Size of every panel, menu and label.
         public static double Zoom { get { return Math.Max(0.8, Math.Min(1.6, Cfg.D("normal.uiscale", 100) / 100)); } }
         /// 1 blurred by Windows, 2 clear, 3 solid, 4 blurred wallpaper, 5 our own glass (Lens). "Auto" uses our own where Windows cannot blur.
-        public static int Glass { get { int k = Cfg.I("themes.glass"); return k != 0 ? k : Cfg.I("state.glass", 2) == 1 ? 1 : 5; } }
+        public static int Glass { get { if (Health.Safe) return 4; int k = Cfg.I("themes.glass"); return k != 0 ? k : Cfg.I("state.glass", 2) == 1 ? 1 : 5; } }
+        /// Who paints: a bar alone is so little that the processor does it, which saves the graphics driver's hundred megabytes. The Dock with its movements gets the graphics card.
+        public static bool Plain { get { int k = Cfg.I("visual.render"); return k == 2 || k == 0 && !Cfg.B("dockfinder.mydock", true); } }
+        public static void Draw() { var k = Plain ? System.Windows.Interop.RenderMode.SoftwareOnly : System.Windows.Interop.RenderMode.Default; if (RenderOptions.ProcessRenderMode != k) RenderOptions.ProcessRenderMode = k; }
         public static double Radius(string part) { return 1 + (Cfg.B("themes.enable_" + part) ? Cfg.D("themes.blur_" + part, 15) : Cfg.D("normal.blurvalue", 15)) * 0.8; }
         public static double Opacity(string part) { return Cfg.B("themes.enable_" + part) ? Cfg.D("themes.opacity_" + part, 50) / 100 : part == "finder" ? 0.42 : part == "dock" ? 0.36 : 0.8; }
         public static Color Pick(string key, Color def) { try { var s = Cfg.S(key); return s == "" ? def : (Color)ColorConverter.ConvertFromString(s); } catch { return def; } }
@@ -256,6 +259,8 @@ namespace DockFinder
         {
             var g = new FrameworkElementFactory(typeof(Grid)); var b = new FrameworkElementFactory(typeof(Border)); b.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(BackgroundProperty)); var a = new FrameworkElementFactory(typeof(System.Windows.Documents.AdornerDecorator)); a.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter))); g.AppendChild(b); g.AppendChild(a); g.AppendChild(new FrameworkElementFactory(typeof(RimLine))); var t = new ControlTemplate(typeof(Window)) { VisualTree = g }; t.Seal(); return t;
         }
+        static DateTime shownAt; static POINT shownBy; /// When and with the pointer where the last panel came up: the second half of a double click must not close it again.
+        public static bool Twice { get { var c = N.Cursor(); return (DateTime.UtcNow - shownAt).TotalMilliseconds < 500 && Math.Abs(c.X - shownBy.X) < 8 && Math.Abs(c.Y - shownBy.Y) < 8; } }
         static DispatcherTimer watch; static readonly Dictionary<string, DateTime> closedAt = new Dictionary<string, DateTime>();
         public Popup Parent2; public int Rounding = 2;
         /// debug.quiet=1: never take the focus, ignore full-screen apps (used for automated checks)
@@ -301,15 +306,21 @@ namespace DockFinder
         /// Place in screen pixels: the box (x,y) is the anchor, ax/ay in 0..1 say which point of the popup sits on it.
         public void ShowAt(int x, int y, double ax = 0, double ay = 0)
         {
-            Veil(); Show(); UpdateLayout(); Place(x, y, ax, ay);
-            Open.Add(this); if (Dismiss && !Offscreen) StartWatch();
+            shownAt = DateTime.UtcNow; shownBy = N.Cursor(); Veil(); Show(); UpdateLayout(); Place(x, y, ax, ay);
+            Open.Add(this); if (Dismiss && !Offscreen) { StartWatch(); Sure(x, y, ax, ay); }
             if (Focusing && !Quiet) { Activate(); Tracker.Activate(H); }
         }
+        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+        /// Is the panel really to be seen? If something kept it hidden or off the screen, it is put right.
+        void Sure(int x, int y, double ax, double ay)
+        {
+            int seen = 0; var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) }; t.Tick += (s, e) => { if (!Open.Contains(this) || H == IntPtr.Zero || App.Locked) { t.Stop(); return; } RECT r; int hid = 0; N.GetWindowRect(H, out r); DwmGetWindowAttribute(H, 14, out hid, 4); if ((hid & 1) == 0 && N.IsWindowVisible(H) && r.L > -15000 && r.W > 8) { t.Stop(); return; } if (++seen < 2) return; /* the glass hides a panel for a moment while it looks behind it */ t.Stop(); int off = 0; N.DwmSetWindowAttribute(H, 13, ref off, 4); if (!IsVisible) Show(); Place(x, y, ax, ay); Health.Note("panel", Key ?? ""); }; t.Start();
+        }
         /// Hidden until the first picture is drawn, so no empty frame flashes up.
-        bool veil; void Veil()
+        bool veil; protected virtual bool Prompt { get { return false; } } void Veil()
         {
             if (Offscreen) return; int off = 0; veil = true; Action lift = () => { if (H != IntPtr.Zero && !seen) Ease(); seen = true; if (H != IntPtr.Zero) N.DwmSetWindowAttribute(H, 13, ref off, 4); };
-            ContentRendered += (s, e) => Dispatcher.BeginInvoke(lift, DispatcherPriority.Background); var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) }; t.Tick += (s, e) => { t.Stop(); if (IsLoaded) lift(); }; t.Start();
+            ContentRendered += (s, e) => { if (Prompt) lift(); else Dispatcher.BeginInvoke(lift, DispatcherPriority.Background); }; var t = new DispatcherTimer(Prompt ? DispatcherPriority.Input : DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) }; t.Tick += (s, e) => { t.Stop(); if (IsLoaded) lift(); }; t.Start();
         }
         public static bool Offscreen;
         public void Place(int x, int y, double ax, double ay)
@@ -342,7 +353,7 @@ namespace DockFinder
                     if (!Open.Any(p => p.Dismiss)) { watch.Stop(); return; }
                     if ((N.GetAsyncKeyState(0x1B) & 0x8001) != 0) { CloseAll(); return; } // menus never take the focus, so Esc is looked up
                     bool d = (N.GetAsyncKeyState(1) & 0x8000) != 0 || (N.GetAsyncKeyState(2) & 0x8000) != 0;
-                    if (d && !down)
+                    if (d && !down && !Twice)
                     {
                         var c = N.Cursor(); RECT r;
                         if (!Open.Any(p => { N.GetWindowRect(p.H, out r); return r.Contains(c); })) CloseAll();

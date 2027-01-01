@@ -94,7 +94,7 @@ namespace DockFinder
         /// flow 0 = output, 1 = microphone. -1 when there is no device.
         public static double Get(int flow = 0) { try { var v = Vol(flow); if (v == null) return -1; float f; v.GetMasterVolumeLevelScalar(out f); return f * 100; } catch { return -1; } }
         public static bool Muted(int flow = 0) { try { var v = Vol(flow); bool m = false; if (v != null) v.GetMute(out m); return m; } catch { return false; } }
-        public static void Set(double pct, int flow = 0) { try { var v = Vol(flow); if (v == null) return; v.SetMasterVolumeLevelScalar((float)Math.Max(0, Math.Min(1, pct / 100)), IntPtr.Zero); if (pct > 0) v.SetMute(false, IntPtr.Zero); } catch (Exception e) { Log.Write("volume", e); } }
+        public static void Set(double pct, int flow = 0, bool wake = true) { try { var v = Vol(flow); if (v == null) return; v.SetMasterVolumeLevelScalar((float)Math.Max(0, Math.Min(1, pct / 100)), IntPtr.Zero); if (pct > 0 && wake) v.SetMute(false, IntPtr.Zero); } catch (Exception e) { Log.Write("volume", e); } }
         public static void Mute(bool m, int flow = 0) { try { var v = Vol(flow); if (v != null) v.SetMute(m, IntPtr.Zero); } catch { } }
         public static List<Dev> Devices(int flow)
         {
@@ -102,6 +102,18 @@ namespace DockFinder
             return l;
         }
         public static void SetDefault(string id) { try { var p = (IPolicy)new PolicyClient(); for (int r = 0; r < 3; r++) p.SetDefaultEndpoint(id, r); } catch (Exception e) { Log.Write("audio default", e); } }
+        /// What the bar shows: read in the background every other second, because a sound device that is slow to answer must not hold up the bar.
+        public static double Out = -1, Mic = -1; public static bool OutOff, MicOff; static int asking; static bool known;
+        public static async Task Look2(bool fresh = false)
+        {
+            for (int i = 0; fresh && i < 20 && System.Threading.Volatile.Read(ref asking) == 1; i++) await Task.Delay(25); // what was asked before the change does not count
+            await Look3();
+        }
+        static Task Look3()
+        {
+            if (System.Threading.Interlocked.Exchange(ref asking, 1) == 1) return Task.FromResult(0); return Task.Run(() => { try { double a = Get(0), b = Get(1); bool c = a >= 0 && Muted(0), d = b >= 0 && Muted(1); Out = a; Mic = b; OutOff = c; MicOff = d; known = true; } finally { System.Threading.Volatile.Write(ref asking, 0); } });
+        }
+        public static void First() { if (!known) Look3().Wait(400); }
         public static int Glyph(double v, bool m) { return m || v <= 0 ? 0xE74F : v < 34 ? 0xE993 : v < 67 ? 0xE994 : 0xE995; }
     }
 
@@ -219,7 +231,7 @@ namespace DockFinder
         public static string Text { get { return City == "" ? Lang.T("Weather") : double.IsNaN(Now) ? City : City + "  " + Deg(Now) + "  " + Lang.T(Describe(Code)); } }
         public static string Describe(int c) { return c == 0 ? "Sunny" : c <= 2 ? "Slightly cloudy" : c == 3 ? "Cloudy" : c <= 48 ? "Foggy" : c <= 57 ? "Light rain" : c <= 67 ? "Rainy" : c <= 77 ? "Snowy" : c <= 82 ? "Rain showers" : c <= 86 ? "Snow showers" : "Thunderstorm"; }
         public static string KindOf(int c, bool night) { return c == 0 ? night ? "moon" : "sun" : c <= 2 ? "partly" : c == 3 ? "cloud" : c <= 48 ? "fog" : c <= 67 ? "rain" : c <= 77 ? "snow" : c <= 82 ? "rain" : c <= 86 ? "snow" : "storm"; }
-        static dynamic Json(string url) { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; using (var w = new WebClient { Encoding = Encoding.UTF8 }) return new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(w.DownloadString(url)); }
+        static dynamic Json(string url) { return new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(Net.Text(url)); }
         static string I(double d) { return d.ToString(CultureInfo.InvariantCulture); }
         public static async Task<string> SetCity(string name)
         {

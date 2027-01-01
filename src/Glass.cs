@@ -46,6 +46,16 @@ namespace DockFinder
                 catch (Exception e) { if (e.Message != said) Log.Write("glass: " + (said = e.Message)); return null; } finally { foreach (var x in off) SetWindowDisplayAffinity(x, 0); }
             return px == null ? null : Make(px, w, h, r, radius);
         }
+        [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, uint rop); [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+        [StructLayout(LayoutKind.Sequential)] struct CURSOR { public int cb, flags; public IntPtr h; public POINT at; } [StructLayout(LayoutKind.Sequential)] struct ICON { public bool icon; public int x, y; public IntPtr mask, color; } [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSOR c); [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr h, out ICON i); [DllImport("user32.dll")] static extern bool DrawIconEx(IntPtr d, int x, int y, IntPtr i, int w, int h, uint step, IntPtr br, uint f);
+        /// The screen as it is, with all our own panels, for a screenshot. It waits for the glass, which hides a panel for a moment while it looks behind it.
+        public static BitmapSource Whole(RECT r, bool pointer)
+        {
+            if (App.Locked) return null; lock (one) { N.DwmFlush(); N.DwmFlush(); try { using (var b = new System.Drawing.Bitmap(r.W, r.H, System.Drawing.Imaging.PixelFormat.Format32bppRgb)) {
+                using (var g = System.Drawing.Graphics.FromImage(b)) { var d = g.GetHdc(); var s = GetDC(IntPtr.Zero); try { if (!BitBlt(d, 0, 0, r.W, r.H, s, r.L, r.T, 0x00CC0020)) return null; var c = new CURSOR { cb = Marshal.SizeOf(typeof(CURSOR)) }; ICON i; if (pointer && GetCursorInfo(ref c) && c.flags == 1 && GetIconInfo(c.h, out i)) { DrawIconEx(d, c.at.X - r.L - i.x, c.at.Y - r.T - i.y, c.h, 0, 0, 0, IntPtr.Zero, 3); if (i.mask != IntPtr.Zero) DeleteObject(i.mask); if (i.color != IntPtr.Zero) DeleteObject(i.color); } } finally { ReleaseDC(IntPtr.Zero, s); g.ReleaseHdc(d); } }
+                var k = b.LockBits(new System.Drawing.Rectangle(0, 0, r.W, r.H), System.Drawing.Imaging.ImageLockMode.ReadOnly, b.PixelFormat); try { var o = BitmapSource.Create(r.W, r.H, 96, 96, PixelFormats.Bgr32, null, k.Scan0, k.Stride * r.H, k.Stride); o.Freeze(); return o; } finally { b.UnlockBits(k); } } }
+            catch (Exception e) { Log.Write("screenshot", e); return null; } }
+        }
         static string said;
         static byte[] Copy(RECT r, int w, int h)
         {
@@ -107,8 +117,8 @@ namespace DockFinder
         public RimLine() { IsHitTestVisible = false; }
         protected override void OnRender(DrawingContext dc)
         {
-            var p = Window.GetWindow(this) as Popup; if (p == null || p.Rounding != 2 || !Lens.Shine || ActualWidth < 20) return; var s = PresentationSource.FromVisual(this); double one = s == null || s.CompositionTarget == null ? 1 : 1 / s.CompositionTarget.TransformToDevice.M11;
-            dc.DrawRoundedRectangle(null, new Pen(Lens.Rim, one), new Rect(one / 2, one / 2, ActualWidth - one, ActualHeight - one), 8 - one / 2, 8 - one / 2);
+            var p = Window.GetWindow(this) as Popup; if (p == null || p.Rounding != 2 || !Lens.Shine && p.Part != "none" || ActualWidth < 20) return; var s = PresentationSource.FromVisual(this); double one = s == null || s.CompositionTarget == null ? 1 : 1 / s.CompositionTarget.TransformToDevice.M11;
+            dc.DrawRoundedRectangle(null, new Pen(p.Part == "none" ? Look.Br(Look.Dark ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(30, 0, 0, 0)) : Lens.Rim, one), new Rect(one / 2, one / 2, ActualWidth - one, ActualHeight - one), 8 - one / 2, 8 - one / 2);
         }
     }
 }

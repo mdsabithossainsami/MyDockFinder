@@ -85,7 +85,7 @@ namespace DockFinder
             {
                 try
                 {
-                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; using (var w = new WebClient { Encoding = Encoding.UTF8 }) { w.Headers[HttpRequestHeader.UserAgent] = "DockFinder"; var j = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 8 << 20 }.DeserializeObject(w.DownloadString("https://lrclib.net/api/search?track_name=" + Uri.EscapeDataString(c[0]) + "&artist_name=" + Uri.EscapeDataString(c[1]))) as object[]; if (j == null) return null; Func<Dictionary<string, object>, string, object> G = (d, n) => { object v; return d.TryGetValue(n, out v) ? v : null; }; var best = j.OfType<Dictionary<string, object>>().Where(d => !string.IsNullOrEmpty(G(d, "syncedLyrics") as string)).OrderBy(d => len <= 0 ? 0 : Math.Abs(Convert.ToDouble(G(d, "duration") ?? 0, CultureInfo.InvariantCulture) - len)).FirstOrDefault(); return best == null ? new List<KeyValuePair<double, string>>() : Parse((string)G(best, "syncedLyrics")); }
+                    { var j = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 8 << 20 }.DeserializeObject(Net.Text("https://lrclib.net/api/search?track_name=" + Uri.EscapeDataString(c[0]) + "&artist_name=" + Uri.EscapeDataString(c[1]))) as object[]; if (j == null) return null; Func<Dictionary<string, object>, string, object> G = (d, n) => { object v; return d.TryGetValue(n, out v) ? v : null; }; var best = j.OfType<Dictionary<string, object>>().Where(d => !string.IsNullOrEmpty(G(d, "syncedLyrics") as string)).OrderBy(d => len <= 0 ? 0 : Math.Abs(Convert.ToDouble(G(d, "duration") ?? 0, CultureInfo.InvariantCulture) - len)).FirstOrDefault(); return best == null ? new List<KeyValuePair<double, string>>() : Parse((string)G(best, "syncedLyrics")); }
                 }
                 catch (Exception e) { Log.Write("lyrics: " + e.Message); return null; }
             }); if (got == null) return; if (had.Count > 60) had.Clear(); had[k] = got; if (key == k) rows = got;
@@ -195,7 +195,7 @@ namespace DockFinder
         public const string Page = "https://github.com/mdsabithossainsami/MyDockFinder/releases/latest";
         public static async Task<string> Look2()
         {
-            try { var t = await Task.Run(() => { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; using (var w = new WebClient { Encoding = Encoding.UTF8 }) { w.Headers[HttpRequestHeader.UserAgent] = "DockFinder"; return Regex.Match(w.DownloadString("https://api.github.com/repos/mdsabithossainsami/MyDockFinder/releases/latest"), "\"tag_name\"\\s*:\\s*\"v?([\\d\\.]+)").Groups[1].Value; } }); System.Version a, b; return System.Version.TryParse(t, out a) && System.Version.TryParse(App.Version, out b) && a > b ? t : ""; }
+            try { var t = await Task.Run(() => Regex.Match(Net.Text("https://api.github.com/repos/mdsabithossainsami/MyDockFinder/releases/latest"), "\"tag_name\"\\s*:\\s*\"v?([\\d\\.]+)").Groups[1].Value); System.Version a, b; return System.Version.TryParse(t, out a) && System.Version.TryParse(App.Version, out b) && a > b ? t : ""; }
             catch (Exception e) { Log.Write("update check: " + e.Message); return null; }
         }
     }

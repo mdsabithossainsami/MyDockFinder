@@ -122,7 +122,7 @@ namespace DockFinder
             if (w.Aumid != null && w.Aumid.Contains("!")) n = AppList.NameOf(w.Aumid);
             if (n == null && w.Exe == "explorer.exe") n = Lang.T("Explorer");
             if (n == null) try { var v = FileVersionInfo.GetVersionInfo(w.Path); n = v.FileDescription; if (string.IsNullOrWhiteSpace(n)) n = v.ProductName; } catch { }
-            if (string.IsNullOrWhiteSpace(n)) n = System.IO.Path.GetFileNameWithoutExtension(w.Path ?? w.Title); names[w.Key] = n; return n;
+            if (string.IsNullOrWhiteSpace(n)) n = System.IO.Path.GetFileNameWithoutExtension(w.Path ?? w.Title); if (AppList.Known || w.Aumid == null || !w.Aumid.Contains("!")) names[w.Key] = n; /* until the list of apps is read, the name of a Store app is a guess */ return n;
         }
 
         // ---- control
@@ -139,8 +139,17 @@ namespace DockFinder
         public static bool FullScreen(Mon m)
         {
             if (Popup.Quiet) return false; var h = N.GetForegroundWindow(); var c = N.Class(h); if (h == IntPtr.Zero || c == "Progman" || c == "WorkerW" || N.Pid(h) == me || c == "XamlExplorerHostIslandWindow") return false;
-            RECT r; N.GetWindowRect(h, out r); return r.L <= m.Bounds.L && r.T <= m.Bounds.T && r.R >= m.Bounds.R && r.B >= m.Bounds.B && (N.GetWindowLongPtr(h, N.GWL_STYLE).ToInt64() & 0xC00000) == 0;
+            RECT r; N.GetWindowRect(h, out r); return r.L <= m.Bounds.L && r.T <= m.Bounds.T && r.R >= m.Bounds.R && r.B >= m.Bounds.B && (N.GetWindowLongPtr(h, N.GWL_STYLE).ToInt64() & 0xC00000) == 0 && !Snipping(h);
         }
+
+        static readonly Dictionary<IntPtr, DateTime[]> filled = new Dictionary<IntPtr, DateTime[]>(); public static readonly double[] Waits = { 0, 1, 2, 3, 5, 10, 15, 30, 60 };
+        /// As above, and for a while after it: how long bar and Dock stay away once full screen is left can be chosen.
+        public static bool Filled(Mon m) { DateTime[] t; if (!filled.TryGetValue(m.Handle, out t)) filled[m.Handle] = t = new DateTime[2]; return Lasts(FullScreen(m), DateTime.UtcNow, t, Cfg.D("normal.fullback")); }
+        /// t: since when it was full, and when it was seen full last. What filled the screen for a moment only is not waited for.
+        public static bool Lasts(bool full, DateTime now, DateTime[] t, double wait) { if (full) { if ((now - t[1]).TotalSeconds > 6) t[0] = now; t[1] = now; return true; } double since = (now - t[1]).TotalSeconds; return (t[1] - t[0]).TotalSeconds > 1.5 && since >= 0 && since < wait; }
+        static readonly string[] snipping = { "snippingtool.exe", "screenclippinghost.exe", "sharex.exe", "lightshot.exe", "greenshot.exe" }; static IntPtr askedH; static bool askedSnip;
+        /// The sheet a screenshot tool lays over the screen is no full-screen app: the bar stays, so that it can be photographed.
+        static bool Snipping(IntPtr h) { if (h == askedH) return askedSnip; askedH = h; var p = N.ProcessPath(N.Pid(h)); return askedSnip = p != null && snipping.Contains(System.IO.Path.GetFileName(p).ToLowerInvariant()); }
 
         // ---- launching
         public static void Launch(string target, string args = null, bool admin = false)
@@ -162,6 +171,9 @@ namespace DockFinder
     public static class AppList
     {
         public class App { public string Name, Id; }
+        /// The id of the first app of a Store package, such as Name_abc!App.
+        public static string IdOf(string family) { var a = All().FirstOrDefault(x => x.Id.StartsWith(family + "!", StringComparison.OrdinalIgnoreCase)); return a == null ? null : a.Id; }
+        public static bool Known { get { return all != null; } }
         static List<App> all; static readonly object gate = new object();
         public static List<App> All(bool refresh = false)
         {
@@ -237,14 +249,16 @@ namespace DockFinder
         public static void UndoAll() { Log.Try("taskbar", () => { if (Cfg.B("state.taskbar_hidden")) HideTaskbar(false); }); Log.Try("animation", () => OwnMinimize(false)); Log.Try("desktop icons", () => { if (Cfg.B("state.icons_hidden")) { DesktopIcons = true; Cfg.Set("state.icons_hidden", false, false); } }); Cfg.Flush(); }
 
         /// Second copy of this exe that only waits for the main one and undoes the above if it died.
-        public static void StartGuard() { Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--guard " + Process.GetCurrentProcess().Id) { UseShellExecute = false, CreateNoWindow = true }); }
+        public static void StartGuard() { Health.Watched(Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--guard " + Process.GetCurrentProcess().Id) { UseShellExecute = false, CreateNoWindow = true })); }
         public static void Guard(int pid)
         {
-            uint code = 0; var from = DateTime.Now; try { var p = Process.GetProcessById(pid); var h = p.Handle; p.WaitForExit(); GetExitCodeProcess(h, out code); } catch { }
+            uint code = 0; string why = null; try { Cfg.Load(); var p = Process.GetProcessById(pid); var h = p.Handle; why = Health.Stand(p, h, App.HostName); GetExitCodeProcess(h, out code); } catch (Exception e) { if (!(e is ArgumentException)) Log.Write("guard", e); }
             // ended properly and nothing left to give back, or already running again (a restart): then hands off
             System.Threading.Thread.Sleep(300); if (App.Running) return; Cfg.Load(); if (code == 0 && !Cfg.B("state.taskbar_hidden") && !Cfg.B("state.anim_off") && !Cfg.B("state.icons_hidden")) return; UndoAll();
             // after a crash it comes back, like a service would; not when the user ended it, and not again and again
-            if (code >= 0x80000000 && (DateTime.Now - from).TotalSeconds > 30 && Cfg.B("normal.keepalive", true)) { Log.Write("came back after a crash, code " + code.ToString("X8")); Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location) { UseShellExecute = false }); }
+            if (code < 0x80000000 || !Cfg.B("normal.keepalive", true)) return; if (why == null) { why = code == 0xFFFFFFFF ? "ended" : "crash"; Health.Note(why, code.ToString("X8")); }
+            int stops = Health.Count(DateTime.Now.AddMinutes(-10)), way = Health.Way(stops); if (way == 2) { Health.Note("gaveup", stops.ToString()); return; } if (way == 1) Health.Note("careful"); System.Threading.Thread.Sleep(Math.Min(4000, 500 * stops)); if (App.Running) return;
+            Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--back " + why + (way == 1 ? " --safe" : "")) { UseShellExecute = false });
         }
         [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
     }

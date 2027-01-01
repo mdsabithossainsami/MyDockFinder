@@ -81,11 +81,14 @@ namespace DockFinder
             }
             if (look) Letters();
         }
+        /// Only the speed, for the disk item: temperature and health need not be asked as often.
+        static void Flows() { if (Cfg.B("debug.demo")) { Example(); return; } foreach (var d in known.Values.ToList()) { var h = Open("\\\\.\\PhysicalDrive" + d.No); if (h == new IntPtr(-1)) continue; try { Flow(h, d); } finally { CloseHandle(h); } } }
+        static int quick; public static event Action Moved;
         /// Once a second; works only while something shows the result.
         public static async void Tick()
         {
-            bool shown = Cfg.I("finder.ssdtemp", Def) > 0 || Cfg.I("findermonitor.DISKON") > 0; if (busy || ++skip < (Watchers > 0 ? 1 : shown ? Math.Max(1, Cfg.I("finder.ssd_every", 2)) : 60)) return; /* hidden: once a minute, only for the sums of the day */ skip = 0; busy = true;
-            try { await Task.Run(() => Log.Try("drives", Read)); All = known.Values.OrderBy(d => d.No).ToList(); if (Changed != null) Changed(); Warn(); } finally { busy = false; }
+            bool shown = Cfg.I("finder.ssdtemp", Def) > 0 || Cfg.I("findermonitor.DISKON") > 0; if (busy) return; bool whole = ++skip >= (Watchers > 0 ? 1 : shown ? Math.Max(1, Cfg.I("finder.ssd_every", 2)) : 60) /* hidden: once a minute, only for the sums of the day */, speed = ++quick >= DiskIO.Every && DiskIO.Shown; if (speed && All.Count == 0) whole = true; if (!whole && !speed) return; quick = 0; if (whole) skip = 0; busy = true;
+            try { await Task.Run(() => Log.Try("drives", whole ? (Action)Read : Flows)); if (whole) { All = known.Values.OrderBy(d => d.No).ToList(); if (Changed != null) Changed(); Warn(); } if (Moved != null) Moved(); } finally { busy = false; }
         }
         /// Shown from the start where Satas is in use; otherwise it waits in the settings.
         public static int Def { get { return Satas.There ? 16 : 0; } }
@@ -132,12 +135,23 @@ namespace DockFinder
             try { var r = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + Port() + "/dhaal.now"); r.Proxy = null; r.Timeout = r.ReadWriteTimeout = 1500; r.AllowAutoRedirect = false; using (var a = r.GetResponse()) using (var t = new StreamReader(a.GetResponseStream())) { s = State.On; var c = new char[4096]; int n = t.ReadBlock(c, 0, c.Length); return new string(c, 0, n); } }
             catch (WebException e) { s = e.Response != null ? State.Old : State.Away; if (e.Response != null) e.Response.Close(); return null; }
         }
+        // ---- between two answers the numbers climb from the old one to the new one, so the pace can be seen: 1, 2, 3, 4, 5
+        static Sums was; static long wasEver; static int step, steps; static DispatcherTimer climb; static DateTime asked; public static event Action Step; public static bool Runs { get { return Cfg.B("finder.dhaal_live", true); } }
+        public static long Mid(long a, long b, int i, int n) { return n <= 0 || i >= n || b < a ? b : a + (b - a) * i / n; }
+        /// How many steps, and how long each: one by one while that is slow enough to read, never more than five a second.
+        public static int Steps(long more, double ms) { return more <= 0 ? 0 : (int)Math.Max(1, Math.Min(more, ms / 190)); }
+        static long At(Func<Sums, long> f) { return was == null ? f(Today) : Mid(f(was), f(Today), step, steps); } static long EverAt { get { return was == null ? Ever : Mid(wasEver, Ever, step, steps); } }
+        static void Climb(Sums old, long oldEver)
+        {
+            double ms = Math.Max(1, Cfg.I("finder.dhaal_every", 2)) * 960.0; bool fits = Runs && Now == State.On && old != null && Today.Blocked >= old.Blocked && (DateTime.Now - asked).TotalMilliseconds < ms * 3 && !global::DockFinder.App.Locked; asked = DateTime.Now; steps = fits ? Steps(Today.Blocked - old.Blocked, ms) : 0; step = 0; was = steps > 0 ? old : null; wasEver = oldEver; if (climb != null) climb.Stop(); if (steps == 0) return;
+            if (climb == null) { climb = new DispatcherTimer(); climb.Tick += (s, e) => { if (++step >= steps) climb.Stop(); if (Step != null) Step(); }; } climb.Interval = TimeSpan.FromMilliseconds(ms / steps); climb.Start();
+        }
         static readonly System.Web.Script.Serialization.JavaScriptSerializer js = new System.Web.Script.Serialization.JavaScriptSerializer();
         public static void Take(string json)
         {
             var j = (Dictionary<string, object>)js.DeserializeObject(json); var t = (Dictionary<string, object>)j["today"]; Func<Dictionary<string, object>, string, long> L = (d, k) => { object o; return d.TryGetValue(k, out o) && o != null ? Convert.ToInt64(o, CultureInfo.InvariantCulture) : 0; };
-            Today = new Sums { Requests = L(t, "requests"), Ads = L(t, "ads"), Trackers = L(t, "trackers"), Danger = L(t, "malware"), Other = L(t, "annoyances"), Blocked = L(t, "blocked") }; Ever = L(j, "ever"); Now = Convert.ToBoolean(j["on"]) ? State.On : State.Off;
-            if (first < 0 || Ever < first) first = Ever; Fresh = last < 0 || Ever < last ? 0 : Ever - last; last = Ever; Past.Add(Fresh); if (Past.Count > 90) Past.RemoveAt(0);
+            var old = last < 0 ? null : Today; long oldEver = Ever; Today = new Sums { Requests = L(t, "requests"), Ads = L(t, "ads"), Trackers = L(t, "trackers"), Danger = L(t, "malware"), Other = L(t, "annoyances"), Blocked = L(t, "blocked") }; Ever = L(j, "ever"); Now = Convert.ToBoolean(j["on"]) ? State.On : State.Off;
+            if (first < 0 || Ever < first) first = Ever; Fresh = last < 0 || Ever < last ? 0 : Ever - last; last = Ever; Past.Add(Fresh); if (Past.Count > 90) Past.RemoveAt(0); Climb(old, oldEver);
         }
         public static async void Tick()
         {
@@ -145,13 +159,13 @@ namespace DockFinder
             try { State s = State.Away; if (Cfg.B("debug.demo")) { demo += demo == 0 ? 2417 : Environment.TickCount / 1000 % 4; Take("{\"ever\":" + (demo + 48210) + ",\"on\":true,\"today\":{\"ads\":" + demo * 6 / 10 + ",\"annoyances\":12,\"blocked\":" + (demo + 15) + ",\"malware\":3,\"requests\":" + demo * 5 + ",\"trackers\":" + (demo - demo * 6 / 10) + "}}"); if (Changed != null) Changed(); return; } var r = await Task.Run(() => Get(out s)); if (r == null) { Now = s; Fresh = 0; } else Log.Try("dhaal", () => Take(r)); if (Changed != null) Changed(); } catch (Exception e) { Log.Write("dhaal", e); } finally { busy = false; }
         }
         public static readonly string[] What = { "Ads and trackers", "Ads", "Trackers", "Everything blocked", "Ads | Trackers" };
-        public static string Num(long n) { if (!Cfg.B("finder.dhaal_short", true) || n < 10000) return n.ToString("N0", CultureInfo.InvariantCulture); return n < 1000000 ? (n / 1000.0).ToString(n < 100000 ? "0.0" : "0", CultureInfo.InvariantCulture) + "K" : (n / 1000000.0).ToString("0.00", CultureInfo.InvariantCulture) + "M"; }
+        public static string Num(long n) { if (!Cfg.B("finder.dhaal_short", true) || n < 10000 || Runs && n < 10000000) return n.ToString("N0", CultureInfo.InvariantCulture); return n < 1000000 ? (n / 1000.0).ToString(n < 100000 ? "0.0" : "0", CultureInfo.InvariantCulture) + "K" : (n / 1000000.0).ToString("0.00", CultureInfo.InvariantCulture) + "M"; }
         public static string Text
         {
             get
             {
-                if (Now == State.Unknown) return "…"; if (Now == State.Away || Now == State.Old) return "–"; int per = Cfg.I("finder.dhaal_period"); if (per == 1) return Num(Ever); if (per == 2) return Num(Math.Max(0, Ever - first));
-                switch (Cfg.I("finder.dhaal_what")) { case 1: return Num(Today.Ads); case 2: return Num(Today.Trackers); case 3: return Num(Today.Blocked); case 4: return Num(Today.Ads) + " | " + Num(Today.Trackers); default: return Num(Today.Ads + Today.Trackers); }
+                if (Now == State.Unknown) return "…"; if (Now == State.Away || Now == State.Old) return "–"; int per = Cfg.I("finder.dhaal_period"); if (per == 1) return Num(EverAt); if (per == 2) return Num(Math.Max(0, EverAt - first));
+                switch (Cfg.I("finder.dhaal_what")) { case 1: return Num(At(s => s.Ads)); case 2: return Num(At(s => s.Trackers)); case 3: return Num(At(s => s.Blocked)); case 4: return Num(At(s => s.Ads)) + " | " + Num(At(s => s.Trackers)); default: return Num(At(s => s.Ads + s.Trackers)); }
             }
         }
         public static string Tip { get { return "Dhaal: " + Lang.T(Word); } }
@@ -160,8 +174,9 @@ namespace DockFinder
         public static void Open(int x, int y, double ax, double ay, string key)
         {
             var p = new Popup { Key = key }; var word = UI.Text("", 11, Look.Fg2B); var big = UI.Text("", 30, null, FontWeights.Bold); var sub = UI.Text(Lang.T("blocked today"), 12, Look.Fg2B); var g = new Curve { Height = 34 }; var rows = new Dictionary<string, TextBlock>(); var box = new StackPanel(); foreach (var k in new[] { "Ads", "Trackers", "Dangerous", "Annoyances", "Requests checked", "Since the beginning" }) { var t = rows[k] = UI.Text("", 12, null, FontWeights.SemiBold); box.Children.Add(UI.Split(UI.Text(Lang.T(k), 12), t).M(2, 3, 2, 3)); }
-            var pic = new ShieldView { Width = 26, Height = 30 }; Action fill = () => { word.Text = Lang.T(Word); bool ok = Now == State.On || Now == State.Off; Func<long, string> F = n => ok ? n.ToString("N0", CultureInfo.InvariantCulture) : "–"; big.Text = F(Today.Blocked); rows["Ads"].Text = F(Today.Ads); rows["Trackers"].Text = F(Today.Trackers); rows["Dangerous"].Text = F(Today.Danger); rows["Annoyances"].Text = F(Today.Other); rows["Requests checked"].Text = F(Today.Requests); rows["Since the beginning"].Text = F(Ever); g.Set(Past, 0, 0, Color.FromRgb(48, 209, 88)); pic.InvalidateVisual(); };
-            fill(); Watchers++; Changed += fill; p.Closed += (s, e) => { Watchers--; Changed -= fill; }; var col = UI.Col(UI.Row(pic, UI.Col(UI.Text("Dhaal", 13, null, FontWeights.SemiBold), word).M(9)).M(2, 0, 0, 8), UI.Card(UI.Col(big, sub, g.M(0, 6, 0, 0)), 10).M(0, 0, 0, 7), UI.Card(box, 8).M(0, 0, 0, 7), UI.Line(), UI.Hover(UI.Text(Lang.T(Do) + "…", 13, Do == "Get Dhaal" ? Look.AccentInk : null, Do == "Get Dhaal" ? FontWeights.SemiBold : FontWeights.Normal), () => { Popup.CloseAll(); Start(); }, 5, new Thickness(8, 5, 8, 5)), UI.Hover(UI.Text(Lang.T("Options") + "…", 13), () => { Popup.CloseAll(); SettingsWindow.Open("Ads Blocked"); }, 5, new Thickness(8, 5, 8, 5))); col.Width = 260; col.Margin = new Thickness(10); p.Content = col; p.ShowAt(x, y, ax, ay);
+            var pic = new ShieldView { Width = 26, Height = 30 }; var knock = UI.Text(Lang.T("One program keeps asking for a blocked address without a pause. That slows the PC down. Often it is Windows' own activity history, which can be switched off in Windows."), 11.5, Look.Fg2B); knock.TextWrapping = TextWrapping.Wrap; var knockC = UI.Card(UI.Col(UI.Text(Lang.T("Something keeps knocking"), 12, Look.Br(Color.FromRgb(255, 149, 0)), FontWeights.SemiBold), knock.M(0, 3, 0, 6), UI.Button(Lang.T("Open in Windows"), () => { Popup.CloseAll(); Tracker.Launch("ms-settings:privacy-activityhistory"); })), 9); knockC.Margin = new Thickness(0, 0, 0, 7);
+            Action run = () => { if (Now == State.On) big.Text = At(s => s.Blocked).ToString("N0", CultureInfo.InvariantCulture); }; Action fill = () => { double pace = Past.Count < 3 ? 0 : Past.Skip(Math.Max(0, Past.Count - 10)).Average() / Math.Max(1, Cfg.I("finder.dhaal_every", 2)); sub.Text = Lang.T("blocked today") + (pace >= 0.1 && Now == State.On ? "  ·  " + string.Format(Lang.T("{0} a second"), pace.ToString(pace < 10 ? "0.0" : "0", CultureInfo.InvariantCulture)) : ""); knockC.Visibility = Health.Rate >= Health.Loud ? Visibility.Visible : Visibility.Collapsed; word.Text = Lang.T(Word); bool ok = Now == State.On || Now == State.Off; Func<long, string> F = n => ok ? n.ToString("N0", CultureInfo.InvariantCulture) : "–"; big.Text = F(At(s => s.Blocked)); rows["Ads"].Text = F(Today.Ads); rows["Trackers"].Text = F(Today.Trackers); rows["Dangerous"].Text = F(Today.Danger); rows["Annoyances"].Text = F(Today.Other); rows["Requests checked"].Text = F(Today.Requests); rows["Since the beginning"].Text = F(Ever); g.Set(Past, 0, 0, Color.FromRgb(48, 209, 88)); pic.InvalidateVisual(); };
+            fill(); Watchers++; Changed += fill; Step += run; p.Closed += (s, e) => { Watchers--; Changed -= fill; Step -= run; }; var col = UI.Col(UI.Row(pic, UI.Col(UI.Text("Dhaal", 13, null, FontWeights.SemiBold), word).M(9)).M(2, 0, 0, 8), UI.Card(UI.Col(big, sub, g.M(0, 6, 0, 0)), 10).M(0, 0, 0, 7), knockC, UI.Card(box, 8).M(0, 0, 0, 7), UI.Line(), UI.Hover(UI.Text(Lang.T(Do) + "…", 13, Do == "Get Dhaal" ? Look.AccentInk : null, Do == "Get Dhaal" ? FontWeights.SemiBold : FontWeights.Normal), () => { Popup.CloseAll(); Start(); }, 5, new Thickness(8, 5, 8, 5)), UI.Hover(UI.Text(Lang.T("Options") + "…", 13), () => { Popup.CloseAll(); SettingsWindow.Open("Ads Blocked"); }, 5, new Thickness(8, 5, 8, 5))); col.Width = 260; col.Margin = new Thickness(10); p.Content = col; p.ShowAt(x, y, ax, ay);
         }
     }
 

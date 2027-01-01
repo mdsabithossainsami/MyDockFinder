@@ -152,7 +152,7 @@ namespace DockFinder
         void Tick()
         {
             var c = N.Cursor(); var b = Mon.Bounds; bool inMon = b.Contains(c); int d = Edge == 0 ? b.B - 1 - c.Y : Edge == 3 ? c.Y - b.T : Edge == 1 ? c.X - b.L : b.R - 1 - c.X;
-            bool full = Tracker.FullScreen(Mon); double span = Cfg.D("normal.actbarwidth", 100) / 100; int len = Vert ? b.H : b.W, mid = (Vert ? (b.T + b.B) / 2 : (b.L + b.R) / 2) + (int)(len * Cfg.D("normal.actbaroffset") / 100);
+            bool full = Tracker.Filled(Mon); double span = Cfg.D("normal.actbarwidth", 100) / 100; int len = Vert ? b.H : b.W, mid = (Vert ? (b.T + b.B) / 2 : (b.L + b.R) / 2) + (int)(len * Cfg.D("normal.actbaroffset") / 100);
             bool near = inMon && d <= Math.Max(0, Cfg.I("normal.actbarheight", 2) - 2) && Math.Abs((Vert ? c.Y : c.X) - mid) <= len * span / 2;
             atEdge = near ? atEdge + 50 : 0; bool reveal = atEdge >= Cfg.D("normal.mouseactsleep", 1) * 100;
             bool over = View.Over || View.Dragging || View.DropOver || Preview.IsOpen || Popup.Open.Any(p => p.Key != null && p.Key.StartsWith("dock"));

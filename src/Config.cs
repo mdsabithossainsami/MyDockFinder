@@ -133,7 +133,12 @@ namespace DockFinder
             }
             catch { }
         }
-        public static void Try(string what, Action a) { try { a(); } catch (Exception ex) { Write(what, ex); } }
+        static string lastWhat; static int again; static DateTime lastAt;
+        /// The same error over and over is written down five times a minute at most; a part that keeps failing is built anew.
+        /// What the main thread is busy with; the watcher of Health names it when the bar stops reacting.
+        public static volatile string Doing = ""; public static int Main;
+        public static void Try(string what, Action a) { string was = null; bool main = Environment.CurrentManagedThreadId == Main; if (main) { was = Doing; Doing = what; } try { Do(what, a); } finally { if (main) Doing = was; } }
+        static void Do(string what, Action a) { try { a(); } catch (Exception ex) { var k = what + ex.Message; bool same; lock (gate) { if (k != lastWhat || (DateTime.Now - lastAt).TotalSeconds > 60) { lastWhat = k; lastAt = DateTime.Now; again = 0; } same = ++again > 5; } if (!same) Write(what, ex); Health.Fault(what); } }
     }
 
     /// The English text is the key; lang\<Name>.ini maps it to another language.

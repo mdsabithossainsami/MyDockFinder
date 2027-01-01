@@ -37,7 +37,7 @@ namespace DockFinder
         /// On, off, how loud, which one, and who is listening.
         public static void Mic(int x, int y, string key)
         {
-            if (Cfg.I("finder.mic_click") == 1 && !Popup.Offscreen) { Audio.Mute(!Audio.Muted(1), 1); FinderBar.Signs(); return; } var p = Make(key); Action fill = null; fill = () =>
+            if (Cfg.I("finder.mic_click") == 1 && !Popup.Offscreen && !Popup.Quiet) { Audio.Mute(!Audio.Muted(1), 1); FinderBar.Signs(); return; } var p = Make(key); Action fill = null; fill = () =>
             {
                 bool on = !Audio.Muted(1); var mic = Audio.Devices(1); var c = Box(270, UI.Split(UI.Row(new Sign(0xE720, !on || mic.Count == 0), Head("Microphone").M(8)), new Toggle(on, b => { Audio.Mute(!b, 1); FinderBar.Signs(); fill(); })).M(6, 0, 6, 8)); if (mic.Count == 0) c.Children.Add(UI.Text(Lang.T("No microphone found"), 12, Look.Fg2B).M(8, 0, 0, 6)); else { c.Children.Add(new Slide(0, 100, Audio.Get(1), v => { Audio.Set(v, 1); FinderBar.Signs(); }, 262, 0xE720).M(4, 0, 4, 6)); foreach (var d in mic) { var dd = d; c.Children.Add(Pick(0xE720, d.Name, d.Default, () => { Audio.SetDefault(dd.Id); fill(); })); } }
                 if (InUse.Mic.Count > 0) { c.Children.Add(UI.Line()); c.Children.Add(UI.Text(Lang.T("In use by"), 11, Look.Fg2B, FontWeights.SemiBold).M(8, 2, 0, 3)); foreach (var n in InUse.Mic) c.Children.Add(UI.Text(n, 13).M(8, 2, 8, 2)); } c.Children.Add(UI.Line()); c.Children.Add(Link("Which apps may use it", "ms-settings:privacy-microphone")); c.Children.Add(Link("Audio settings", "ms-settings:sound")); p.Content = c;
@@ -116,7 +116,7 @@ namespace DockFinder
                 if (Mouse.Captured is Slide) return; /* a new song must not take the slider out of the hand */ var net = Wifi.WifiUp; var conn = UI.Card(UI.Col(Big(0xE701, "Wi-Fi", Lang.T(net ? "Connected" : Radios.WifiOn ? "On" : "Off"), Radios.WifiOn, async () => { await Radios.Set(false, !Radios.WifiOn); fill(); }), Big(0xE702, "Bluetooth", Lang.T(Radios.BtOn ? "On" : "Off"), Radios.BtOn, async () => { await Radios.Set(true, !Radios.BtOn); fill(); }), Big(0xE709, Lang.T("Airplane Mode"), null, false, () => { p.Close(); Tracker.Launch("ms-settings:network-airplanemode"); })), 6); conn.Width = 152; conn.Margin = new Thickness(0, 0, 8, 8);
                 var r = new WrapPanel { Width = 160 }; r.Children.Add(Small(0xE708, Lang.T("Dark Mode"), Look.Dark, () => { p.Close(); Dark(!Look.Dark); })); r.Children.Add(Small(0xE7C4, Lang.T("Stage Manager"), Cfg.B("stagemanager.enable"), () => { p.Close(); Cfg.Set("stagemanager.enable", !Cfg.B("stagemanager.enable")); })); r.Children.Add(Small(0xE793, Lang.T("Night Light"), false, () => { p.Close(); Tracker.Launch("ms-settings:nightlight"); })); r.Children.Add(Small(0xE708 + 0x37, Lang.T("Focus"), false, () => { p.Close(); Tracker.Launch("ms-settings:quiethours"); }));
                 var c = new StackPanel { Margin = new Thickness(12, 12, 4, 4), Width = 320 }; c.Children.Add(UI.Row(conn, r)); int b = Bright.Get(); if (b >= 0) c.Children.Add(UI.Card(UI.Col(UI.Text(Lang.T("Display"), 12, null, FontWeights.SemiBold).M(2, 0, 0, 6), new Slide(1, 100, b, v => Bright.Set((int)v), 288, 0xE706)), 10).M(0, 0, 8, 8)); c.Children.Add(UI.Card(UI.Col(UI.Text(Lang.T("Sound"), 12, null, FontWeights.SemiBold).M(2, 0, 0, 6), new Slide(0, 100, Audio.Get(), v => Audio.Set(v), 288, 0xE767)), 10).M(0, 0, 8, 8)); c.Children.Add(UI.Card(Flyouts.Player(288), 10).M(0, 0, 8, 8));
-                var acts = UI.Row(Small(0xE7F4, Lang.T("Screen Mirroring"), false, () => { p.Close(); N.Keys(0x5B, 0x50); }), Small(0xE722, Lang.T("Screenshot"), false, () => { p.Close(); N.Keys(0x5B, 0x10, 0x53); }), Small(0xE8EF, Lang.T("Calculator"), false, () => { p.Close(); Tracker.Launch("calc.exe"); }), Small(0xE91C, Lang.T("Notifications"), false, () => { p.Close(); N.Keys(0x5B, 0x4E); })); c.Children.Add(acts); p.Content = c;
+                var acts = UI.Row(Small(0xE7F4, Lang.T("Screen Mirroring"), false, () => { p.Close(); N.Keys(0x5B, 0x50); }), Small(0xE722, Lang.T("Screenshot"), false, () => { p.Close(); Snap.Go(0.3); }), Small(0xE8EF, Lang.T("Calculator"), false, () => { p.Close(); Tracker.Launch("calc.exe"); }), Small(0xE91C, Lang.T("Notifications"), false, () => { p.Close(); N.Keys(0x5B, 0x4E); })); c.Children.Add(acts); p.Content = c;
             }; fill(); Media.Changed += fill; p.Closed += (s, e) => Media.Changed -= fill; p.ShowAt(x, y, ax, 0); Radios.Refresh().ContinueWith(t => p.Dispatcher.BeginInvoke(new Action(() => { if (p.IsVisible) fill(); })));
         }
     }
@@ -166,22 +166,46 @@ namespace DockFinder
     /// Volume / brightness bubble and short notices.
     public class Osd : Popup
     {
-        static Osd cur; static DispatcherTimer hide; readonly TextBlock g = UI.Glyph(0xE767, 64); readonly Flyouts.ProgressLine bar = new Flyouts.ProgressLine { Width = 150 };
-        static void Bye(Popup p, int ms) { if (hide != null) hide.Stop(); hide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; hide.Tick += (s, e) => { hide.Stop(); p.Close(); if (cur == p) cur = null; }; hide.Start(); }
-        static void Level(int glyph, double v)
+        static Osd cur; static DispatcherTimer hide; readonly Speaker horn = new Speaker(); readonly TextBlock sign = UI.Glyph(0xE706, 18), pct = UI.Text("100%", 11, Look.Fg2B); Meter bar; int style; bool off, gone, drawn; double alert = 1000;
+        /// A plain matte panel without glass, so nothing has to be prepared and nothing behind it can hide it.
+        public static Color Matte { get { return Look.Dark ? Color.FromRgb(40, 40, 42) : Color.FromRgb(242, 242, 244); } }
+        Osd() { Dismiss = false; Part = "none"; Background = Look.Br(Matte); ContentRendered += (s, e) => drawn = true; Closed += (s, e) => { gone = true; if (cur == this) cur = null; }; }
+        /// It must come at once also while the PC is busy or a key is held.
+        protected override bool Prompt { get { return true; } }
+        /// The time counts only from the first picture on, and only while the program answers. Otherwise a busy PC would take the bar away before anybody has seen it, and only the sound would be left.
+        static void Bye(Osd o, int ms) { if (hide != null) hide.Stop(); int left = Math.Max(1, ms / 100), blind = 0; var t = hide = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(100) }; t.Tick += (s, e) => { if (!o.drawn && !Offscreen && ++blind < 50) return; if (--left > 0) return; t.Stop(); o.Fade(); }; t.Start(); }
+        UIElement Whole { get { return VisualTreeHelper.GetChildrenCount(this) == 0 ? null : VisualTreeHelper.GetChild(this, 0) as UIElement; } }
+        /// Panel, edge and contents go together; a key pressed meanwhile brings them back.
+        int fade; void Fade() { if (gone) return; var w = Whole; int no = ++fade; if (w == null || Offscreen || !SystemParameters.ClientAreaAnimation) { Close(); return; } var a = new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(190)); a.Completed += (s, e) => { if (no == fade) Close(); }; w.BeginAnimation(OpacityProperty, a); }
+        void Stay() { fade++; var w = Whole; if (w != null) w.BeginAnimation(OpacityProperty, null); if (!Offscreen && H != IntPtr.Zero) N.SetWindowPos(H, N.TOPMOST, 0, 0, 0, 0, N.SWP_NOMOVE | N.SWP_NOSIZE | N.SWP_NOACTIVATE); }
+        static void Level(int glyph, double v, bool off = false, double alert = 1000, double from = -1)
         {
-            int st = Cfg.I("finder.mediatype", 1); if (st == 0) return; if (cur == null) { var mine = cur = new Osd { Dismiss = false }; mine.Closed += (s, e) => { if (cur == mine) cur = null; }; var m = Mon.At(1).Bounds; if (st == 1) { cur.Content = UI.Col(cur.g.M(0, 26, 0, 30), cur.bar.M(0, 0, 0, 20)).With(c => c.Width = 190); cur.ShowAt((m.L + m.R) / 2, m.B - (int)(m.H * 0.16), 0.5, 1); } else { cur.g.FontSize = 18; cur.Content = UI.Row(cur.g.M(12, 9, 10, 9), cur.bar.M(0, 0, 16, 0)); cur.ShowAt((m.L + m.R) / 2, m.T + 60, 0.5, 0); } }
-            cur.g.Text = char.ConvertFromUtf32(glyph); cur.bar.V = Math.Max(0, v / 100); cur.bar.InvalidateVisual(); Bye(cur, Cfg.I("finder.voltiptime", 1500));
+            int st = Cfg.I("finder.mediatype", 1); if (st == 0) return; if (cur != null && (cur.style != st || cur.gone || !cur.IsVisible)) { var old = cur; cur = null; old.Close(); }
+            if (cur == null) { var o = new Osd { style = st }; cur = o; try { o.Build(from >= 0 ? from : v, alert); } catch { if (cur == o) cur = null; try { o.Close(); } catch { } throw; } /* a bar that failed must not stand in the way of the next one */ }
+            cur.Stay(); cur.off = off; cur.alert = alert; bool sound = glyph != 0xE720 && glyph != 0xE706; cur.horn.Visibility = sound ? Visibility.Visible : Visibility.Collapsed; cur.sign.Visibility = sound ? Visibility.Collapsed : Visibility.Visible; if (sound) cur.horn.Set(v, off); else cur.sign.Text = char.ConvertFromUtf32(glyph); cur.bar.To(off ? 0 : v, alert); Bye(cur, Cfg.I("finder.voltiptime", 1500));
         }
-        static System.Media.SoundPlayer tick; static DateTime ticked;
-        /// A short soft drop, made here; a theme may bring its own volume.wav.
-        static void Tick() { if (!Cfg.B("finder.audiotip") || Popup.Offscreen || (DateTime.Now - ticked).TotalMilliseconds < 90) return; ticked = DateTime.Now; if (Themes.Sound("volume") != null) { Themes.Play("volume"); return; } if (tick == null) { const int rate = 44100, n = rate / 11; var m = new MemoryStream(); var w = new BinaryWriter(m); w.Write(new[] { 'R', 'I', 'F', 'F' }); w.Write(36 + n * 2); w.Write(new[] { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' }); w.Write(16); w.Write((short)1); w.Write((short)1); w.Write(rate); w.Write(rate * 2); w.Write((short)2); w.Write((short)16); w.Write(new[] { 'd', 'a', 't', 'a' }); w.Write(n * 2); for (int i = 0; i < n; i++) { double t = i / (double)rate; w.Write((short)(9000 * Math.Min(1, i / 60.0) * Math.Exp(-t * 55) * Math.Sin(2 * Math.PI * (620 - 900 * t) * t))); } m.Position = 0; tick = new System.Media.SoundPlayer(m); tick.Load(); } tick.Play(); }
-        public static void Volume() { Log.Try("volume sound", Tick); double v = Audio.Get(); bool m = Audio.Muted(); Level(Audio.Glyph(v, m), m ? 0 : v); }
-        public static void Mic() { double v = Audio.Get(1); if (v >= 0) Level(0xE720, Audio.Muted(1) ? 0 : v); }
+        /// macOS: a small panel low in the middle. iOS: a flat strip at the top.
+        void Build(double from, double alertAt)
+        {
+            bool mac = style == 1; horn.Width = horn.Height = mac ? 24 : 20; horn.HorizontalAlignment = HorizontalAlignment.Center; horn.VerticalAlignment = VerticalAlignment.Center; sign.Foreground = Look.Br(Meter.Plain); bar = new Meter(mac ? 148 : 170, mac ? 4 : 5) { VerticalAlignment = VerticalAlignment.Center }; alert = alertAt; bar.To(from, alertAt);
+            bar.Moved += (n, c) => { pct.Text = off ? Lang.T("Muted") : Math.Round(n) + "%"; pct.Foreground = !off && n >= alert ? Look.Br(Loud.Red) : Look.Fg2B; }; var icon = new Grid(); icon.Children.Add(horn); icon.Children.Add(sign); var m = Mon.At(1).Bounds;
+            if (mac) { pct.HorizontalAlignment = HorizontalAlignment.Center; Content = UI.Col(icon.M(0, 16, 0, 12), bar, pct.M(0, 8, 0, 12)).With(c => c.Width = 188); ShowAt((m.L + m.R) / 2, m.B - (int)(m.H * 0.16), 0.5, 1); }
+            else { icon.Width = 22; pct.FontSize = 12 * Look.FontScale; pct.MinWidth = 36; pct.TextAlignment = TextAlignment.Right; Content = UI.Row(icon.M(14, 11, 10, 11), bar, pct.M(8, 0, 14, 0)); ShowAt((m.L + m.R) / 2, m.T + 60, 0.5, 0); }
+        }
+        /// Volume (0) or microphone (1), already changed.
+        public static void Show(int flow, double v, bool off)
+        {
+            if (v < 0) return; if (flow == 1) { Level(0xE720, v, off); return; } Level(Audio.Glyph(v, off), v, off, Loud.Warns ? Loud.Alert : 1000, was); was = off ? 0 : v; Log.Try("volume sound", Tick);
+        }
+        static double was = -1; // the next bar begins where the last one ended, so that also the first step is seen moving
+        static DateTime ticked;
+        /// A quiet drop of water; a theme may bring its own volume.wav.
+        static void Tick() { if (!Cfg.B("finder.audiotip") || Popup.Offscreen) return; if (Themes.Sound("volume") == null) { Water.Play(); return; } if ((DateTime.Now - ticked).TotalMilliseconds < 90) return; ticked = DateTime.Now; Themes.Play("volume"); }
+        public static void Volume() { Show(0, Audio.Get(), Audio.Muted()); }
         public static void Brightness(int v) { Level(0xE706, v); }
         static readonly List<Popup> notes = new List<Popup>();
         /// Several at once stand below each other.
         static int NoteTop(int top) { foreach (var q in notes) { RECT r; if (N.GetWindowRect(q.H, out r) && r.B + 8 > top) top = r.B + 8; } return top; }
-        public static void Note(int glyph, string text) { var p = new Popup { Dismiss = false }; var t = UI.Text(text, 13); t.TextWrapping = TextWrapping.Wrap; t.MaxWidth = 250; p.Content = UI.Row(UI.Glyph(glyph, 24, Look.AccentInk), t.M(12)).With(r => r.Margin = new Thickness(14)); var m = Mon.At(1).Work; p.ShowAt(m.R - 10, NoteTop(m.T + 10), 1, 0); notes.Add(p); p.Closed += (s, e) => notes.Remove(p); var d = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Cfg.D("notify.seconds", 5)) }; d.Tick += (s, e) => { d.Stop(); p.Close(); }; d.Start(); p.MouseLeftButtonUp += (s, e) => p.Close(); }
+        public static void Note(int glyph, string text, double seconds = 0) { var p = new Popup { Dismiss = false }; var t = UI.Text(text, 13); t.TextWrapping = TextWrapping.Wrap; t.MaxWidth = 250; p.Content = UI.Row(UI.Glyph(glyph, 24, Look.AccentInk), t.M(12)).With(r => r.Margin = new Thickness(14)); var m = Mon.At(1).Work; p.ShowAt(m.R - 10, NoteTop(m.T + 10), 1, 0); notes.Add(p); p.Closed += (s, e) => notes.Remove(p); var d = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds > 0 ? seconds : Cfg.D("notify.seconds", 5)) }; d.Tick += (s, e) => { d.Stop(); p.Close(); }; d.Start(); p.MouseLeftButtonUp += (s, e) => p.Close(); }
     }
 }

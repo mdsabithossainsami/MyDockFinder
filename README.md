@@ -50,7 +50,14 @@ So I made my own from the first line, with the code open for everyone to read. N
 | 🍎 **Menu bar** | The active app's name and menus, Wi-Fi, volume, battery, clock, tray icons and more. Every icon stands where you want it: left, middle or right |
 | 🖼️ **One piece with your window** | When a window is maximised, the bar takes its colour |
 | 🌡️ **SSD temperature, live** | Read straight from the drive, with what was read and written today and right now. It tells you when the drive gets hot |
-| 📶 **Network speed** | Down and up on the bar, in any size, and how much you used today on each network |
+| 🔊 **Volume bar** | A small, plain bar with the percentage for the volume keys, in macOS or iOS style, with a quiet drop of water if you like, red from an alert level you choose |
+| 📌 **Your apps on the top bar** | Pin the programs you use most: one click opens them or brings them to the front. Own colour, own place |
+| 💽 **Disk read and write, live** | On the bar like the network speed. A click shows today's sums and which app read and wrote how much, today or right now |
+| 📶 **Network speed** | Upload above download on the bar, in any size, how much you used today on each network, and **how much each app used** |
+| ⏱️ **App time** | Hours, minutes and seconds in the app you are using, on the bar, together with Satas if you have it |
+| 📸 **Screenshots** | `Ctrl+Alt+S`: the screen is photographed first, then you drag over a part or click a window, so open menus and hover effects are in the picture |
+| 🩺 **Looks after itself** | Notices when a part fails, hangs or takes too much memory, repairs it or starts afresh, and writes down what happened |
+| 🪶 **Light** | About 90 MB of memory for the bar alone; the graphics card and Launchpad's pictures are only used when they are needed |
 | 🧠 **Free memory** | One click on the memory icon gives back what programs do not need at the moment |
 | 🎨 **Icon packs** | Six packs, five shapes, seven Explorer icons, your own colours, and eight ready-made looks |
 | 🧩 **Open several apps at once** | Choose the apps; one icon in the Dock opens all of them |
@@ -156,6 +163,7 @@ You don't have to believe me. You can look:
 - **Dhaal and Satas are only fetched when you press the button.** You can also open their GitHub page instead. DockFinder takes the installer from my own GitHub pages only, compares it with the SHA-256 that GitHub lists, and throws it away if it does not match.
 - **It has no account, no ads and no statistics.** Your settings are plain text files in the `data` folder next to the program. The sums of today for the drives stay there too.
 - **For the colour of a maximised window** it looks at one thin line of the screen, just below the bar. Nothing of it is kept, and you can switch it off.
+- **It locks its own doors.** Libraries come only from Windows' own folder, add-ons and hooks of other programs are not loaded into it, and what it asks from the internet is always encrypted and limited in time and size. DockFinder is one `.exe` without any `.dll`; if one appears in its folder, it tells you.
 - **What it changes in Windows, it puts back.** The hidden taskbar and the minimise animation return when you quit. If the program ever crashes, a small guard brings them back.
 - **Files you drop on the trash go to the Recycle Bin.** They are never deleted directly.
 
@@ -194,6 +202,11 @@ The result is in `bin`. `bin\DockFinder.exe --selftest C:\test` opens every page
 | `Settings.cs`, `Look.cs`, `Icons.cs`, `Config.cs` | settings window, colours and glass, icons and themes, text files and languages |
 | `Glass.cs` | the real glass: picture, blur, tint for readable text, light on the edges |
 | `Services.cs`, `Windows.cs`, `Native.cs` | sound, brightness, Wi-Fi, battery, list of windows, taskbar |
+| `BarApps.cs` | the apps pinned to the top bar |
+| `Loud.cs` | the volume keys, the volume bar and the drop of water |
+| `NetApps.cs`, `DiskIO.cs`, `AppTime.cs`, `Snap.cs` | bytes of each app in the network and on the drives, time in the current app, screenshots |
+| `Health.cs` | notices what breaks, repairs it, and keeps the diary |
+| `Safer.cs` | the locks: where libraries may come from, and the only way to the internet for text |
 | `SelfTest.cs` | the self-test |
 
 </details>
